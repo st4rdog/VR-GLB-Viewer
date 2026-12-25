@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR GLB Viewer</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3 28 9.5v13L16 29 4 22.500v-13z' fill='%234da3ff'/><path d='M16 16v13M16 16 4 9.500M16 16l12-6.500' stroke='%230d1117' stroke-width='2'/></svg>">
+<style>
+  :root { color-scheme: dark; --bg:#10141b; --card:#1a202b; --line:#2d3646; --text:#e8edf5; --dim:#9aa7ba; --accent:#4da3ff; --bad:#ff8272; --good:#62d18b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  #panel { position: fixed; left: 16px; top: 16px; width: min(370px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  h2 { font-size: 14px; margin: 20px 0 6px; color: var(--dim); font-weight: 600; }
+  p { margin: 6px 0; }
+  .dim { color: var(--dim); font-size: 14px; }
+  button { font: inherit; color: var(--text); background: #283143; border: 1px solid #3a465b; border-radius: 9px; padding: 9px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #33405a; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { width: 100%; font-size: 20px; font-weight: 650; padding: 15px; background: var(--accent); border-color: var(--accent); color: #06101d; }
+  button.primary:hover:not(:disabled) { background: #74b8ff; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .link { font: 600 17px/1.4 ui-monospace, Consolas, monospace; background: #0d1117; border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; overflow-wrap: anywhere; user-select: all; }
+  ul { list-style: none; margin: 6px 0 0; padding: 0; }
+  #models li { display: flex; gap: 8px; align-items: center; padding: 5px 0; border-top: 1px solid var(--line); }
+  #models li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #models li button { padding: 3px 10px; font-size: 14px; }
+  input[type=text] { font: 600 17px ui-monospace, Consolas, monospace; width: 130px; text-transform: uppercase; color: var(--text); background: #0d1117; border: 1px solid #3a465b; border-radius: 9px; padding: 8px 10px; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(620px, calc(100vw - 32px)); background: #0d1117ee; border: 1px solid var(--line); border-radius: 10px; padding: 11px 16px; white-space: pre-line; }
+  body.dropping::after { content: "Drop to add"; position: fixed; inset: 10px; border: 3px dashed var(--accent); border-radius: 16px; display: grid; place-items: center; font-size: 28px; background: #10141bcc; pointer-events: none; }
+  #sender { max-width: 640px; margin: 0 auto; padding: 40px 16px; }
+  #drop { border: 2px dashed #46546d; border-radius: 14px; padding: 46px 20px; text-align: center; margin: 18px 0; }
+  #drop .row { justify-content: center; margin-top: 12px; }
+  #status::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--dim); margin-right: 8px; }
+  #status.ok::before { background: var(--good); } #status.bad::before { background: var(--bad); }
+  #jobs li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  .bad { color: var(--bad); } .good { color: var(--good); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+
+<!-- Viewer: opened on the headset (or on a PC for a preview) -->
+<div id="viewer" hidden>
+  <canvas id="view"></canvas>
+  <div id="panel" class="card">
+    <h1>VR GLB Viewer</h1>
+    <button id="enter" class="primary" disabled>Checking headset…</button>
+    <p id="enterNote" class="dim" hidden></p>
+
+    <h2>Send models over wifi</h2>
+    <p class="dim">On your PC or phone, open this address and drop your files there. Keep this page open.</p>
+    <div id="link" class="link">…</div>
+    <div class="row" style="margin-top:8px"><button id="newCode">New address</button><span id="netStatus" class="dim"></span></div>
+
+    <h2>Or add models from this device</h2>
+    <button id="pick">Choose files</button>
+    <input id="file" type="file" multiple hidden>
+    <p class="dim">.glb, .gltf, .obj or .zip. Select a model's .bin, .mtl and textures together with it.</p>
+
+    <div id="modelBox" hidden><h2>Models</h2><ul id="models"></ul></div>
+
+    <h2>Send from this device instead</h2>
+    <form id="codeForm" class="row"><input id="code" type="text" maxlength="6" placeholder="K7P4QX" aria-label="Code from the headset" autocomplete="off"><button>Open upload page</button></form>
+  </div>
+</div>
+
+<!-- Sender: opened on the PC or phone through the link that the headset shows -->
+<div id="sender" hidden>
+  <div class="card">
+    <h1>Send models to the headset</h1>
+    <p id="status">Connecting…</p>
+    <div id="drop">
+      <div>Drop models, folders or .zip files here</div>
+      <div class="row"><button id="sPick">Choose files</button><button id="sFolder">Choose a folder</button></div>
+      <p class="dim">.glb, .gltf, .obj or .zip. Send a model's .bin, .mtl and textures together with it.</p>
+    </div>
+    <input id="sFile" type="file" multiple hidden><input id="sDir" type="file" webkitdirectory hidden>
+    <ul id="jobs"></ul>
+    <p class="dim">Files go directly from this device to the headset. They are not uploaded to a website.</p>
+  </div>
+</div>
+
+<div id="toast" role="status" hidden></div>
+
+<script type="module">
+'use strict';
+const $ = id => document.getElementById(id);
+const THREE_CDN = 'https://cdn.jsdelivr.net/npm/three@0.188.0/';
+const PEER_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js';
+const PEER_PREFIX = 'vr-glb-viewer-';
+// STUN only tells a browser its own address. There is deliberately no TURN (relay) server,
+// so files can only travel directly between the two devices.
+const PEER_OPTS = { debug: 0, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmtSize = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+
+const hashCode = decodeURIComponent(location.hash.slice(1)).trim().toUpperCase();
+const isSender = /^[A-Z0-9]{6}$/.test(hashCode);
+addEventListener('hashchange', () => location.reload());
+
+let peerScript;
+function loadPeer() {
+  return peerScript ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = PEER_URL; s.crossOrigin = 'anonymous';
+    s.onload = () => resolve(window.Peer);
+    s.onerror = () => { peerScript = null; s.remove(); reject(new Error('Could not load PeerJS')); };
+    document.head.append(s);
+  });
+}
+
+/** Files from a drop, including the contents of dropped folders: [{ path, blob }] */
+async function filesFromDrop(dt) {
+  const entries = [...dt.items].filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry?.() ?? i.getAsFile()).filter(Boolean);
+  const out = [];
+  const walk = async (e, base) => {
+    if (e instanceof File) return void out.push({ path: e.name, blob: e });
+    if (e.isFile) return void out.push({ path: base + e.name, blob: await new Promise((r, j) => e.file(r, j)) });
+    const reader = e.createReader();
+    for (;;) {
+      const part = await new Promise((r, j) => reader.readEntries(r, j));
+      if (!part.length) break;
+      for (const c of part) await walk(c, base + e.name + '/');
+    }
+  };
+  for (const e of entries) await walk(e, '');
+  return out;
+}
+const filesFromInput = input => [...input.files].map(f => ({ path: f.webkitRelativePath || f.name, blob: f }));
+
+function onDropFiles(cb) {
+  let depth = 0;
+  const over = on => document.body.classList.toggle('dropping', on);
+  addEventListener('dragenter', e => { e.preventDefault(); depth++; over(true); });
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) over(false); });
+  addEventListener('drop', async e => {
+    e.preventDefault(); depth = 0; over(false);
+    const files = await filesFromDrop(e.dataTransfer);
+    if (files.length) cb(files);
+  });
+}
+
+if (isSender) runSender(hashCode); else runViewer();
+
+/* ======================================================================== */
+/*  Sender page                                                             */
+/* ======================================================================== */
+function runSender(code) {
+  $('sender').hidden = false;
+  document.title = 'Send models to the headset';
+  const setStatus = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
+  const queue = [];
+  let conn = null, wake = null, current = null;
+  const poke = () => { wake?.(); wake = null; };
+
+  $('sPick').onclick = () => $('sFile').click();
+  $('sFolder').onclick = () => $('sDir').click();
+  for (const id of ['sFile', 'sDir']) $(id).onchange = () => { const f = filesFromInput($(id)); $(id).value = ''; if (f.length) add(f); };
+  onDropFiles(add);
+
+  function add(files) {
+    const li = document.createElement('li'), title = document.createElement('div'), bar = document.createElement('progress'), note = document.createElement('div');
+    const mains = files.filter(f => /\.(glb|gltf|obj|zip)$/i.test(f.path));
+    const total = files.reduce((n, f) => n + f.blob.size, 0);
+    title.textContent = (mains.length ? mains : files).slice(0, 4).map(f => f.path.split('/').pop()).join(', ') + (mains.length > 4 ? ` and ${mains.length - 4} more` : '') + ` (${fmtSize(total)})`;
+    bar.max = total || 1; bar.value = 0; note.className = 'dim';
+    li.append(title, bar, note); $('jobs').prepend(li);
+    const job = { files, total, bar, note, tries: 0 };
+    if (!mains.length) { bar.remove(); note.className = 'bad'; note.textContent = 'There is no .glb, .gltf, .obj or .zip file here.'; return; }
+    note.textContent = 'Waiting…';
+    queue.push(job); poke();
+  }
+
+  function finish(job, msg) {
+    job.bar.remove();
+    job.note.className = msg.errors.length ? 'bad' : 'good';
+    job.note.textContent = [msg.ok.length ? `Added to the scene: ${msg.ok.join(', ')}` : '', ...msg.errors].filter(Boolean).join(' · ');
+  }
+
+  async function sendJob(job, c) {
+    const alive = () => { if (c !== conn || !c.open) throw new Error('lost'); };
+    job.bar.value = 0; job.note.textContent = 'Sending…';
+    const result = new Promise((resolve, reject) => { current = { job, resolve, reject }; });
+    result.catch(() => {});
+    const ch = c.dataChannel;
+    ch.bufferedAmountLowThreshold = 1 << 20;
+    c.send(JSON.stringify({ t: 'batch', files: job.files.map(f => ({ path: f.path, size: f.blob.size })) }));
+    const CHUNK = 16000 * 4 <= (c.peerConnection.sctp?.maxMessageSize || 65536) ? 64000 : 16000;
+    for (const f of job.files) {
+      for (let off = 0; off < f.blob.size; off += 4194304) {
+        const buf = await f.blob.slice(off, off + 4194304).arrayBuffer();
+        for (let i = 0; i < buf.byteLength; i += CHUNK) {
+          while (ch.bufferedAmount > 4194304) {
+            alive();
+            await Promise.race([new Promise(r => ch.addEventListener('bufferedamountlow', r, { once: true })), sleep(500)]);
+          }
+          alive();
+          ch.send(buf.slice(i, i + CHUNK));
+        }
+      }
+    }
+    return result;
+  }
+
+  (async function worker() {
+    for (;;) {
+      if (!queue.length || !conn) { await new Promise(r => { wake = r; }); continue; }
+      const job = queue[0];
+      try {
+        finish(job, await sendJob(job, conn));
+        queue.shift();
+      } catch (e) {
+        if (e.message === 'lost' && ++job.tries < 4) { job.note.textContent = 'Connection lost. This will restart when the headset is back.'; await sleep(300); }
+        else { finish(job, { ok: [], errors: [e.message === 'lost' ? 'The connection kept dropping. Drop the files again to retry.' : 'Could not read the files: ' + e.message] }); queue.shift(); }
+      }
+      current = null;
+    }
+  })();
+
+  (async function connectLoop() {
+    let failures = 0;
+    for (;;) {
+      let peer;
+      try {
+        const Peer = await loadPeer();
+        peer = new Peer(PEER_OPTS);
+        await new Promise((resolve, reject) => {
+          let stage = 'server', last = Date.now(), c;
+          const timer = setInterval(() => {
+            if (stage === 'open') {
+              if (Date.now() - last > 25000) return done(new Error('lost'));
+              try { c.send('{"t":"ping"}'); } catch { done(new Error('lost')); }
+            } else if (Date.now() - last > 15000) done(new Error(stage === 'server' ? 'server' : 'blocked'));
+          }, 3000);
+          const done = err => { clearInterval(timer); reject(err); };
+          peer.on('error', e => done(new Error(e.type === 'peer-unavailable' ? 'absent' : stage === 'open' ? 'lost' : stage === 'server' ? 'server' : 'blocked')));
+          peer.on('open', () => {
+            stage = 'headset'; last = Date.now();
+            c = peer.connect(PEER_PREFIX + code, { serialization: 'raw', reliable: true });
+            c.on('open', () => { stage = 'open'; last = Date.now(); failures = 0; conn = c; setStatus(`Connected to headset ${code}`, 'ok'); poke(); });
+            c.on('data', d => {
+              last = Date.now();
+              if (typeof d !== 'string') return;
+              const m = JSON.parse(d);
+              if (m.t === 'ack' && current) { current.job.bar.value = m.bytes; current.job.note.textContent = m.bytes >= current.job.total ? 'Opening on the headset…' : `${fmtSize(m.bytes)} of ${fmtSize(current.job.total)}`; }
+              if (m.t === 'result' && current) current.resolve(m);
+            });
+            c.on('close', () => done(new Error('lost')));
+            c.on('iceStateChanged', s => { if (s === 'failed') done(new Error(stage === 'open' ? 'lost' : 'blocked')); });
+          });
+        });
+      } catch (e) {
+        conn = null; current?.reject(new Error('lost')); failures++;
+        setStatus({
+          absent: `Headset ${code} was not found. Open the viewer page on the headset and check that the code matches.`,
+          blocked: 'The headset was found, but this network blocks devices from connecting to each other. Put both on the same wifi network, not a guest network, and turn off any VPN.',
+          lost: 'Connection lost. Reconnecting…',
+        }[e.message] ?? 'Could not reach the PeerJS connection service. Retrying…', 'bad');
+      }
+      try { peer?.destroy(); } catch {}
+      await sleep(Math.min(1500 + failures * 1000, 6000));
+    }
+  })();
+}
+
+/* ======================================================================== */
+/*  Viewer                                                                  */
+/* ======================================================================== */
+async function runViewer() {
+  $('viewer').hidden = false;
+  let THREE, addons;
+  try {
+    THREE = await import('three');
+    const m = await Promise.all(['controls/OrbitControls', 'loaders/GLTFLoader', 'loaders/DRACOLoader', 'loaders/KTX2Loader', 'loaders/OBJLoader', 'loaders/MTLLoader', 'loaders/TGALoader',
+      'libs/meshopt_decoder.module', 'libs/fflate.module', 'utils/BufferGeometryUtils', 'utils/SkeletonUtils'].map(p => import(`three/addons/${p}.js`)));
+    addons = Object.assign({}, ...m.slice(0, 8), { unzip: m[8].unzip, toCreasedNormals: m[9].toCreasedNormals, cloneSkinned: m[10].clone });
+  } catch (e) {
+    $('enter').textContent = 'Could not load';
+    $('enterNote').hidden = false; $('enterNote').textContent = 'The 3D library could not be downloaded. Check the internet connection and reload.';
+    throw e;
+  }
+  const { Vector3: V3, Quaternion: Q4, Matrix4: M4, Color } = THREE;
+
+  /* ---------------------------------------------------------------- scene */
+  const NEAR = 0.001, NEAR_CLOSE = 0.0001, FAR = 100, FIT = 1.8;
+  const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.xr.enabled = true;
+  renderer.xr.setReferenceSpaceType('local-floor');
+  renderer.xr.setFoveation(0.3);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(55, 1, NEAR, FAR);
+  camera.position.set(1.6, 1.9, 1.6);
+  const orbit = new addons.OrbitControls(camera, renderer.domElement);
+  orbit.target.set(0, 0.9, -1.6); orbit.minDistance = 0.01; orbit.maxDistance = 60; orbit.update();
+
+  // Light comes only from this soft surrounding environment, so no side of a model is ever black and
+  // the two brightness sliders scale everything evenly.
+  const envMap = (() => {
+    const s = new THREE.Scene();
+    const g = new THREE.SphereGeometry(20, 48, 32), p = g.attributes.position, col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i) / 20;
+      col.fill(y > 0 ? 0.92 + 0.38 * y : 0.92 + 0.34 * y, i * 3, i * 3 + 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    s.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, toneMapped: false })));
+    for (const [x, y, z, w, h, i] of [[-9, 9, 7, 7, 7, 4], [11, 5, 3, 4, 8, 2.4], [2, 8, -12, 9, 4, 2.4]]) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new Color(i, i, i), side: THREE.DoubleSide, toneMapped: false }));
+      m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m);
+    }
+    const pm = new THREE.PMREMGenerator(renderer), t = pm.fromScene(s, 0.02).texture;
+    pm.dispose(); return t;
+  })();
+
+  const grid = new THREE.GridHelper(20, 40, 0x51617d, 0x2b3547);
+  grid.material.transparent = true; grid.material.opacity = 0.6; scene.add(grid);
+  // Shown instead of the camera image when passthrough is off.
+  const backdrop = (() => {
+    const g = new THREE.SphereGeometry(60, 24, 16), p = g.attributes.position, col = [], a = new Color(0x39465c), b = new Color(0x11161f), c = new Color();
+    for (let i = 0; i < p.count; i++) { c.copy(b).lerp(a, clamp(p.getY(i) / 60 + 0.35, 0, 1)); col.push(c.r, c.g, c.b); }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false, depthTest: false, toneMapped: false }));
+    m.renderOrder = -1000; m.frustumCulled = false; m.visible = false; scene.add(m); return m;
+  })();
+
+  /* --------------------------------------------------------------- models */
+  const models = [];
+  const state = { selected: null, env: 1, boxes: 'selected', handles: true, passthrough: true };
+  const head = { pos: new V3(0, 1.6, 0), quat: new Q4(), valid: false };
+  let presenting = false, uiDirty = true;
+
+  const visibleModels = () => models.filter(m => m.root.visible);
+  const select = m => { if (state.selected !== m) { state.selected = m; changed(); } };
+  function changed() { uiDirty = true; renderList(); }
+
+  /** Each model owns its materials, so its brightness can differ from its duplicates'. */
+  function ownMaterials(content) {
+    const map = new Map(), out = [];
+    const own = src => {
+      if (map.has(src)) return map.get(src);
+      const m = src.clone(); map.set(src, m);
+      if (m.isMeshStandardMaterial) {
+        m.envMap = envMap;
+        if (m.transmission > 0) { // Refraction can't see the camera image and would show black, so use plain transparency.
+          m.opacity *= 1 - 0.75 * m.transmission; m.transmission = 0; m.transparent = true; m.depthWrite = false;
+        }
+      } else m.toneMapped = false; // unlit colors are shown exactly as authored
+      out.push({ mat: m, color: (src.userData.baseColor ?? m.color)?.clone(), emissive: src.userData.baseEmissive ?? m.emissiveIntensity });
+      m.userData = { ...m.userData, baseColor: out.at(-1).color, baseEmissive: out.at(-1).emissive };
+      return m;
+    };
+    content.traverse(o => { if (o.material) o.material = Array.isArray(o.material) ? o.material.map(own) : own(o.material); });
+    return out;
+  }
+  function applyBrightness(m) {
+    for (const { mat, color, emissive } of m.mats) {
+      if (mat.isMeshStandardMaterial) { mat.envMapIntensity = state.env * m.brightness; mat.emissiveIntensity = emissive * m.brightness; }
+      else if (color) mat.color.copy(color).multiplyScalar(state.env * m.brightness);
+    }
+  }
+
+  function addModel(name, content, shared) {
+    const root = new THREE.Group(), box = new THREE.Box3();
+    content.updateMatrixWorld(true);
+    box.setFromObject(content);
+    const size = box.getSize(new V3()), longest = Math.max(size.x, size.y, size.z);
+    if (box.isEmpty() || !Number.isFinite(longest) || longest <= 0) throw new Error('it has no visible geometry');
+    const holder = new THREE.Group();
+    holder.position.copy(box.getCenter(new V3())).negate();
+    holder.add(content); root.add(holder); scene.add(root);
+    const half = size.multiplyScalar(0.5);
+    for (const k of 'xyz') half[k] = Math.max(half[k], longest * 0.002);
+    const m = { name, root, content, half, longest, brightness: 1, mats: ownMaterials(content), shared, placedInXR: false,
+      fit: longest > FIT || longest < 0.1 ? FIT / longest : 1 };
+    applyBrightness(m);
+    models.push(m);
+    return m;
+  }
+  const worldRadius = m => Math.hypot(m.half.x, m.half.z) * m.root.scale.x;
+
+  /** Upright, at its arrival size, in front of the viewer and not overlapping another model. */
+  function placeInFront(m) {
+    m.root.scale.setScalar(m.fit);
+    const fwd = new V3(0, 0, -1).applyQuaternion(head.quat); fwd.y = 0;
+    if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
+    fwd.normalize();
+    const right = new V3(-fwd.z, 0, fwd.x), r = worldRadius(m), h = m.half.y * m.fit;
+    m.root.quaternion.setFromUnitVectors(new V3(0, 0, 1), fwd.clone().negate());
+    if (fwd.z > 0.9999) m.root.quaternion.set(0, 1, 0, 0);
+    const y = h * 2 > 1 ? h : Math.max(h, head.pos.y - 0.35), base = head.pos.clone().addScaledVector(fwd, Math.max(0.8, r + 0.7)).setY(y);
+    for (let i = 0; i < 40; i++) {
+      const side = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.3;
+      m.root.position.copy(base).addScaledVector(right, side);
+      if (!visibleModels().some(o => o !== m && Math.hypot(o.root.position.x - m.root.position.x, o.root.position.z - m.root.position.z) < worldRadius(o) + r + 0.05)) break;
+    }
+    m.placedInXR = presenting;
+    m.root.updateMatrixWorld(true);
+  }
+
+  function duplicate(m) {
+    const copy = addons.cloneSkinned(m.content);
+    m.shared.refs++;
+    const root = new THREE.Group(), holder = new THREE.Group();
+    holder.position.copy(m.root.children[0].position); holder.add(copy); root.add(holder); scene.add(root);
+    root.position.copy(m.root.position); root.quaternion.copy(m.root.quaternion); root.scale.copy(m.root.scale);
+    const right = new V3(1, 0, 0).applyQuaternion(head.quat).setY(0).normalize();
+    root.position.addScaledVector(right, Math.min(worldRadius(m) * 2, 2) + 0.1);
+    const d = { ...m, root, content: copy, half: m.half.clone(), mats: ownMaterials(copy), name: m.name.replace(/ \(\d+\)$/, '') };
+    let n = 2; while (models.some(o => o.name === `${d.name} (${n})`)) n++;
+    d.name += ` (${n})`;
+    applyBrightness(d); models.push(d); select(d); changed();
+  }
+  function removeModel(m) {
+    if (action?.model === m) action = null;
+    if (latch?.model === m) latch = null;
+    models.splice(models.indexOf(m), 1); scene.remove(m.root);
+    if (m.lines) { scene.remove(m.lines); m.lines.dispose(); }
+    for (const { mat } of m.mats) mat.dispose();
+    if (--m.shared.refs === 0) {
+      m.content.traverse(o => { o.geometry?.dispose(); o.skeleton?.dispose(); });
+      const tex = new Set();
+      for (const { mat } of m.mats) for (const v of Object.values(mat)) if (v?.isTexture && v !== envMap) tex.add(v);
+      for (const t of tex) { t.source?.data?.close?.(); t.dispose(); }
+    }
+    if (state.selected === m) state.selected = null;
+    changed();
+  }
+  function dropToFloor(m) {
+    m.root.updateMatrixWorld(true);
+    let verts = 0; m.content.traverse(o => { verts += o.geometry?.attributes.position?.count ?? 0; });
+    const box = new THREE.Box3();
+    if (verts < 500000) box.setFromObject(m.root, true); else for (const c of cornersOf(m)) box.expandByPoint(c);
+    m.root.position.y -= box.min.y;
+  }
+  const cornersOf = m => [0, 1, 2, 3, 4, 5, 6, 7].map(i => new V3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1).multiply(m.half).applyMatrix4(m.root.matrixWorld));
+
+  /* -------------------------------------------------------------- loading */
+  const draco = new addons.DRACOLoader().setDecoderPath(THREE_CDN + 'examples/jsm/libs/draco/gltf/');
+  const ktx2 = new addons.KTX2Loader().setTranscoderPath(THREE_CDN + 'examples/jsm/libs/basis/').detectSupport(renderer);
+  const LOCAL = 'vrglb-local/';
+
+  async function expandZips(files) {
+    const out = [];
+    for (const f of files) {
+      if (!/\.zip$/i.test(f.path)) { out.push(f); continue; }
+      const data = new Uint8Array(await f.blob.arrayBuffer());
+      const entries = await new Promise((r, j) => addons.unzip(data, (e, d) => e ? j(new Error(`${f.path} is not a readable .zip file`)) : r(d)));
+      const base = f.path.replace(/\.zip$/i, '') + '/';
+      for (const [path, bytes] of Object.entries(entries)) if (!path.endsWith('/') && !path.startsWith('__MACOSX')) out.push({ path: base + path, blob: new Blob([bytes]) });
+    }
+    return out;
+  }
+  function normalPath(p) {
+    const out = [];
+    for (const s of p.replace(/\\/g, '/').split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); }
+    return out.join('/').toLowerCase();
+  }
+
+  /** Finds the files a model refers to: first by relative path, then by file name alone. */
+  function fileResolver(files, mainPath) {
+    const byPath = new Map(), byName = new Map(), urls = new Map(), missing = new Set();
+    for (const f of files) { const p = normalPath(f.path); byPath.set(p, f); byName.set(p.split('/').pop(), f); }
+    const dir = mainPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+    const find = ref => {
+      let r = ref; try { r = decodeURIComponent(ref); } catch {}
+      return byPath.get(normalPath(dir + '/' + r)) ?? byPath.get(normalPath(dir + '/' + ref)) ?? byName.get(normalPath(r).split('/').pop());
+    };
+    return {
+      find, missing,
+      url(u) {
+        const at = u.indexOf(LOCAL);
+        if (at < 0 || /^(blob|data):/.test(u)) return u;
+        const ref = u.slice(at + LOCAL.length), f = find(ref);
+        if (!f) { missing.add(ref.split(/[\\/]/).pop()); return 'data:application/octet-stream,'; }
+        if (!urls.has(f)) urls.set(f, URL.createObjectURL(f.blob));
+        return urls.get(f);
+      },
+      dispose() { for (const u of urls.values()) URL.revokeObjectURL(u); },
+    };
+  }
+
+  async function loadGLTF(file, res) {
+    const manager = new THREE.LoadingManager(); manager.setURLModifier(res.url);
+    const loader = new addons.GLTFLoader(manager).setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(addons.MeshoptDecoder);
+    const gltf = await loader.parseAsync(await file.blob.arrayBuffer(), LOCAL);
+    const content = gltf.scene ?? gltf.scenes[0];
+    if (!content) throw new Error('it contains no scene');
+    content.traverse(o => { if (o.isLight) o.visible = false; });
+    return content;
+  }
+
+  async function loadOBJ(file, res, files) {
+    const manager = new THREE.LoadingManager(); manager.setURLModifier(res.url);
+    let busy = false, settle; const idle = new Promise(r => { settle = r; });
+    manager.onStart = () => { busy = true; }; manager.onLoad = () => { busy = false; settle(); };
+    manager.addHandler(/\.tga$/i, new addons.TGALoader(manager));
+    const text = await file.blob.text(), loader = new addons.OBJLoader(manager);
+    const named = text.match(/^\s*mtllib\s+(.+?)\s*$/m)?.[1], own = file.path.split('/').pop().replace(/\.obj$/i, '.mtl');
+    const allMtl = files.filter(f => /\.mtl$/i.test(f.path));
+    const mtl = (named && res.find(named)) ?? res.find(own) ?? (allMtl.length === 1 ? allMtl[0] : null);
+    if (mtl) {
+      const lib = new addons.MTLLoader(manager).parse((await mtl.blob.text()).replace(/\\/g, '/'), LOCAL);
+      lib.preload(); loader.setMaterials(lib);
+    } else if (named) res.missing.add(named);
+    const content = loader.parse(text);
+    if (busy) await Promise.race([idle, sleep(20000)]);
+
+    const converted = new Map();
+    const convert = p => {
+      if (!p.isMeshPhongMaterial) return p;
+      if (converted.has(p)) return converted.get(p);
+      const see = p.opacity > 0 ? p.opacity : 1; // some exporters write "d 0" for solid materials
+      const m = new THREE.MeshStandardMaterial({ name: p.name, color: p.color, map: p.map, normalMap: p.normalMap, bumpMap: p.bumpMap, bumpScale: p.bumpScale, alphaMap: p.alphaMap,
+        emissive: p.emissive, emissiveMap: p.emissiveMap, vertexColors: p.vertexColors, opacity: see, transparent: see < 1 || !!p.alphaMap, metalness: 0,
+        roughness: clamp(Math.sqrt(2 / ((p.shininess ?? 30) + 2)), 0.15, 1) });
+      if (p.normalScale) m.normalScale.copy(p.normalScale);
+      if (m.map && m.color.r + m.color.g + m.color.b === 0) m.color.set(0xffffff); // black tint would hide the texture
+      converted.set(p, m); return m;
+    };
+    content.traverse(o => {
+      if (!o.isMesh) return;
+      if (!o.geometry.attributes.normal) {
+        if (o.geometry.attributes.position.count < 900000) o.geometry = addons.toCreasedNormals(o.geometry, Math.PI / 4);
+        else o.geometry.computeVertexNormals();
+      }
+      o.material = Array.isArray(o.material) ? o.material.map(convert) : convert(o.material);
+    });
+    return content;
+  }
+
+  let loadQueue = Promise.resolve();
+  function loadFiles(files) {
+    const run = loadQueue.then(() => loadFilesNow(files));
+    loadQueue = run.catch(() => {});
+    return run;
+  }
+  async function loadFilesNow(input) {
+    const ok = [], errors = [];
+    let files;
+    try { files = await expandZips(input); } catch (e) { toast(e.message, 7000); return { ok, errors: [e.message] }; }
+    const mains = files.filter(f => /\.(glb|gltf|obj)$/i.test(f.path));
+    if (!mains.length) errors.push('No .glb, .gltf or .obj file was found.');
+    for (const f of mains) {
+      const name = f.path.split('/').pop(), res = fileResolver(files, f.path);
+      toast(`Opening ${name}…`, 60000);
+      await sleep(30); // lets the message appear before a large file blocks the page
+      try {
+        const content = /\.obj$/i.test(name) ? await loadOBJ(f, res, files) : await loadGLTF(f, res);
+        content.traverse(o => { for (const m of [o.material].flat()) for (const v of Object.values(m ?? {})) if (v?.isTexture) v.anisotropy = 4; });
+        const m = addModel(name, content, { refs: 1 });
+        placeInFront(m); select(m); ok.push(name);
+        if (res.missing.size) errors.push(`${name} is missing ${[...res.missing].slice(0, 4).join(', ')}${res.missing.size > 4 ? ` and ${res.missing.size - 4} more` : ''}. Send those files together with it.`);
+      } catch (e) {
+        console.error(e);
+        errors.push(res.missing.size ? `${name} needs ${[...res.missing].join(', ')}. Send those files together with it.` : `${name} could not be opened: ${e.message}`);
+      } finally { res.dispose(); }
+    }
+    changed();
+    if (!presenting && ok.length) frameModels();
+    toast([ok.length ? `Added ${ok.join(', ')}` : '', ...errors].filter(Boolean).join('\n'), errors.length ? 9000 : 3000);
+    return { ok, errors };
+  }
+
+  /* -------------------------------------------------------- page interface */
+  function renderList() {
+    $('modelBox').hidden = !models.length;
+    $('models').replaceChildren(...models.map(m => {
+      const li = document.createElement('li'), s = document.createElement('span'), b = document.createElement('button');
+      s.textContent = m.name; s.title = m.name; b.textContent = 'Remove'; b.onclick = () => removeModel(m);
+      li.append(s, b); return li;
+    }));
+  }
+  function frameModels() {
+    const box = new THREE.Box3();
+    for (const m of visibleModels()) { m.root.updateMatrixWorld(true); for (const c of cornersOf(m)) box.expandByPoint(c); }
+    if (box.isEmpty()) return;
+    const s = box.getBoundingSphere(new THREE.Sphere());
+    orbit.target.copy(s.center);
+    camera.position.copy(s.center).add(new V3(0.55, 0.35, 1).normalize().multiplyScalar(Math.max(0.3, s.radius * 2.5)));
+    orbit.update();
+  }
+  let toastTimer;
+  const vrToast = makePanel(1000, 260, 0.62); vrToast.until = 0; vrToast.mesh.renderOrder = 1003;
+  function toast(text, ms = 3500) {
+    $('toast').textContent = text; $('toast').hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, ms);
+    vrToast.until = performance.now() + ms;
+    const { ctx, tex } = vrToast;
+    ctx.clearRect(0, 0, 1000, 260);
+    ctx.font = '34px system-ui, sans-serif';
+    const lines = text.split('\n').flatMap(l => wrap(ctx, l, 920)).slice(0, 5), h = lines.length * 44 + 36, y = (260 - h) / 2;
+    ctx.fillStyle = 'rgba(13,17,23,.92)'; ctx.beginPath(); ctx.roundRect(0, y, 1000, h, 22); ctx.fill();
+    ctx.fillStyle = '#e8edf5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    lines.forEach((l, i) => ctx.fillText(l, 500, y + 18 + 22 + i * 44));
+    tex.needsUpdate = true;
+  }
+  function wrap(ctx, text, width) {
+    const out = []; let line = '';
+    for (const w of text.split(' ')) { const t = line ? line + ' ' + w : w; if (line && ctx.measureText(t).width > width) { out.push(line); line = w; } else line = t; }
+    out.push(line); return out;
+  }
+
+  $('pick').onclick = () => $('file').click();
+  $('file').onchange = () => { const f = filesFromInput($('file')); $('file').value = ''; if (f.length) loadFiles(f); };
+  onDropFiles(loadFiles);
+  $('codeForm').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(); if (/^[A-Z0-9]{6}$/.test(c)) location.hash = c; else toast('Enter the 6-character code shown on the headset.'); };
+
+  /* -------------------------------------------------------- wifi receiving */
+  const pageBase = location.href.replace(/[?#].*$/, '').replace(/index\.html$/, '');
+  let code, peer, uploadLink = '';
+  function setCode(c) {
+    code = c; uploadLink = pageBase + '#' + c; $('link').textContent = uploadLink; uiDirty = true;
+    try { localStorage.setItem('vrglb-code', c); } catch {}
+  }
+  function randomCode() {
+    const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no look-alike characters
+    let s = ''; while (s.length < 6) { const b = crypto.getRandomValues(new Uint8Array(1))[0]; if (b < 248) s += abc[b % 31]; }
+    return s;
+  }
+  let saved; try { saved = localStorage.getItem('vrglb-code'); } catch {}
+  setCode(/^[A-Z0-9]{6}$/.test(saved ?? '') ? saved : randomCode());
+  $('newCode').onclick = () => { setCode(randomCode()); peer?.destroy(); };
+
+  (async function receiveLoop() {
+    let taken = 0;
+    for (;;) {
+      const net = t => { $('netStatus').textContent = t; };
+      try {
+        const Peer = await loadPeer(), mine = code;
+        await new Promise((_, reject) => {
+          peer = new Peer(PEER_PREFIX + mine, PEER_OPTS);
+          let retry;
+          peer.on('open', () => { taken = 0; net('Ready to receive'); });
+          peer.on('connection', receive);
+          peer.on('disconnected', () => { if (peer.destroyed) return; net('Reconnecting…'); clearTimeout(retry); retry = setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 3000); });
+          peer.on('close', () => reject(new Error('closed')));
+          peer.on('error', e => { if (e.type === 'unavailable-id') { taken++; reject(e); } else if (['browser-incompatible', 'invalid-id', 'ssl-unavailable'].includes(e.type)) reject(e); });
+        });
+      } catch (e) {
+        // After a reload the old connection can hold the code for a few seconds, so retry before changing it.
+        if (taken > 4) { taken = 0; setCode(randomCode()); }
+        if (e.message !== 'closed') net('Connecting…');
+      }
+      try { peer?.destroy(); } catch {}
+      await sleep(taken ? 2500 : 800);
+    }
+  })();
+
+  function receive(conn) {
+    let batch = null, lastAck = 0, lastShown = 0;
+    const reply = o => { try { if (conn.open) conn.send(JSON.stringify(o)); } catch {} };
+    const nextFile = () => {
+      while (batch && batch.i < batch.files.length && batch.got === batch.files[batch.i].size) {
+        const f = batch.files[batch.i++];
+        batch.out.push({ path: f.path, blob: new Blob(batch.parts) }); batch.parts = []; batch.got = 0; batch.loose = 0;
+      }
+      if (batch && batch.i === batch.files.length) {
+        const done = batch.out; batch = null;
+        loadFiles(done).then(r => reply({ t: 'result', ...r }), e => reply({ t: 'result', ok: [], errors: [e.message] }));
+      }
+    };
+    conn.on('data', d => {
+      if (typeof d === 'string') {
+        let m; try { m = JSON.parse(d); } catch { return; }
+        if (m.t === 'ping') reply({ t: 'pong' });
+        if (m.t === 'batch') {
+          const files = Array.isArray(m.files) ? m.files.filter(f => typeof f.path === 'string' && Number.isSafeInteger(f.size) && f.size >= 0) : [];
+          if (!files.length || files.length > 5000) return reply({ t: 'result', ok: [], errors: ['The headset could not accept these files.'] });
+          batch = { files, i: 0, got: 0, loose: 0, parts: [], out: [], total: files.reduce((n, f) => n + f.size, 0), all: 0, name: (files.find(f => /\.(glb|gltf|obj|zip)$/i.test(f.path)) ?? files[0]).path.split('/').pop() };
+          lastAck = 0; nextFile();
+        }
+        return;
+      }
+      if (!batch || !d?.byteLength) return;
+      batch.parts.push(d); batch.got += d.byteLength; batch.all += d.byteLength; batch.loose += d.byteLength;
+      if (batch.loose > 16e6) { batch.parts = [new Blob(batch.parts)]; batch.loose = 0; } // blobs can leave memory
+      const now = performance.now();
+      if (batch.all - lastAck > 1e6 || batch.all === batch.total) { lastAck = batch.all; reply({ t: 'ack', bytes: batch.all }); }
+      if (now - lastShown > 300) { lastShown = now; toast(`Receiving ${batch.name}: ${Math.round(100 * batch.all / batch.total)}%`, 6000); }
+      if (batch.got > batch.files[batch.i].size) { batch = null; return reply({ t: 'result', ok: [], errors: ['The transfer was damaged. Send the files again.'] }); }
+      nextFile();
+    });
+    conn.on('close', () => { if (batch) toast('The connection was lost during a transfer.'); batch = null; });
+  }
+
+  /* ----------------------------------------------------- canvas-based panels */
+  function makePanel(w, h, meters) {
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+    const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(meters, meters * h / w), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    mesh.renderOrder = 1000; mesh.visible = false; scene.add(mesh);
+    return { canvas, ctx: canvas.getContext('2d'), tex, mesh, w, h, mw: meters, mh: meters * h / w };
+  }
+
+  /* ----------------------------------------------------------------- menu */
+  const MENU_IDLE = 5000, ROWS = 4;
+  const menu = Object.assign(makePanel(900, 1190, 0.38), { open: false, used: 0, hover: null, scroll: 0, confirm: null, widgets: [] });
+  // Slider position 0..1 to brightness 0..4, with 100% exactly in the middle.
+  const toLight = s => { const v = 4 * s * s; return Math.abs(v - 1) < 0.07 ? 1 : v; }, fromLight = v => Math.sqrt(v / 4);
+
+  function buildMenu() {
+    const w = [], sel = state.selected, L = 36, W = 828;
+    const btn = (id, x, y, bw, bh, label, click, o = {}) => w.push({ id, x, y, w: bw, h: bh, label, click, ...o });
+    const text = (x, y, label, o = {}) => w.push({ x, y, label, text: true, ...o });
+    text(L, 54, 'Models', { bold: true, size: 38 });
+    btn('close', 786, 18, 78, 72, '✕', closeMenu);
+    menu.scroll = clamp(menu.scroll, 0, Math.max(0, models.length - ROWS));
+    if (models.length > ROWS) {
+      btn('up', 590, 18, 84, 72, '▲', () => { menu.scroll--; }, { off: menu.scroll === 0 });
+      btn('down', 686, 18, 84, 72, '▼', () => { menu.scroll++; }, { off: menu.scroll >= models.length - ROWS });
+    }
+    if (!models.length) { text(L, 150, 'Nothing here yet. Send models from your PC', { dim: true }); text(L, 194, 'with the address at the bottom.', { dim: true }); }
+    models.slice(menu.scroll, menu.scroll + ROWS).forEach((m, i) => {
+      const y = 102 + i * 74, k = menu.scroll + i;
+      btn('row' + k, L, y, 660, 68, m.name, () => select(m), { left: true, on: m === sel, faded: !m.root.visible });
+      btn('eye' + k, L + 672, y, 156, 68, m.root.visible ? 'Hide' : 'Show', () => { m.root.visible = !m.root.visible; });
+    });
+    const off = !sel, third = 268, act = (id, c, r, label, fn, o) => btn(id, L + c * (third + 12), 416 + r * 82, third, 72, label, fn, { off, ...o });
+    act('dup', 0, 0, 'Duplicate', () => duplicate(sel));
+    act('hide', 1, 0, sel && !sel.root.visible ? 'Show' : 'Hide', () => { sel.root.visible = !sel.root.visible; });
+    const sure = menu.confirm && menu.confirm === sel;
+    act('del', 2, 0, sure ? 'Delete it?' : 'Delete', () => { if (sure) { menu.confirm = null; removeModel(sel); } else menu.confirm = sel; }, { danger: sure });
+    act('reset', 0, 1, 'Reset', () => { sel.root.visible = true; placeInFront(sel); });
+    act('one', 1, 1, '1:1 scale', () => { sel.root.scale.setScalar(1); });
+    act('floor', 2, 1, 'Drop to floor', () => dropToFloor(sel));
+    const slider = (id, y, label, get, set, o = {}) => {
+      text(L, y + 24, label, { dim: o.off }); text(L + W, y + 24, o.off ? '' : Math.round(get() * 100) + '%', { right: true });
+      w.push({ id, x: L, y: y + 46, w: W, h: 56, slider: true, value: o.off ? 0.5 : fromLight(get()), set: s => set(toLight(s)), ...o });
+    };
+    slider('mLight', 588, 'Selected model brightness', () => sel.brightness, v => { sel.brightness = v; applyBrightness(sel); }, { off });
+    slider('eLight', 698, 'Environment brightness', () => state.env, v => { state.env = v; models.forEach(applyBrightness); });
+    const choice = (id, y, label, opts, cur, set) => {
+      text(L, y + 34, label); const bw = 170;
+      opts.forEach(([v, l], i) => btn(id + v, L + W - (opts.length - i) * (bw + 8) + 8, y, bw, 66, l, () => set(v), { on: cur === v }));
+    };
+    choice('box', 820, 'Bounding box', [['off', 'Off'], ['selected', 'Selected'], ['all', 'All']], state.boxes, v => { state.boxes = v; });
+    choice('han', 896, 'Handles', [[false, 'Off'], [true, 'On']], state.handles, v => { state.handles = v; });
+    choice('pas', 972, 'Passthrough', [[false, 'Off'], [true, 'On']], state.passthrough, v => { state.passthrough = v; });
+    text(L, 1078, 'Send models from your PC:', { dim: true, size: 26 });
+    text(L, 1124, uploadLink.replace(/^https?:\/\//, ''), { size: 30, max: 640 });
+    btn('exit', 694, 1072, 170, 78, 'Exit VR', () => renderer.xr.getSession()?.end());
+    return w;
+  }
+  function clip(ctx, s, max) { if (ctx.measureText(s).width <= max) return s; while (s.length > 1 && ctx.measureText(s + '…').width > max) s = s.slice(0, -1); return s + '…'; }
+  function drawMenu() {
+    const { ctx } = menu; menu.widgets = buildMenu(); uiDirty = false;
+    ctx.clearRect(0, 0, menu.w, menu.h);
+    ctx.fillStyle = 'rgba(20,25,34,.96)'; ctx.beginPath(); ctx.roundRect(2, 2, menu.w - 4, menu.h - 4, 34); ctx.fill();
+    ctx.strokeStyle = '#3d4a61'; ctx.lineWidth = 3; ctx.stroke(); ctx.textBaseline = 'middle';
+    for (const b of menu.widgets) {
+      ctx.globalAlpha = b.off ? 0.35 : 1;
+      if (b.text) {
+        ctx.font = `${b.bold ? 650 : 400} ${b.size ?? 30}px system-ui, sans-serif`; ctx.fillStyle = b.dim ? '#9aa7ba' : '#e8edf5'; ctx.textAlign = b.right ? 'right' : 'left';
+        ctx.fillText(clip(ctx, b.label, b.max ?? 828), b.x, b.y); continue;
+      }
+      const hot = !b.off && menu.hover === b.id;
+      if (b.slider) {
+        const cy = b.y + b.h / 2, x0 = b.x + 18, len = b.w - 36, kx = x0 + len * b.value;
+        ctx.fillStyle = '#313c50'; ctx.beginPath(); ctx.roundRect(x0, cy - 7, len, 14, 7); ctx.fill();
+        ctx.fillStyle = '#4da3ff'; ctx.beginPath(); ctx.roundRect(x0, cy - 7, Math.max(14, len * b.value), 14, 7); ctx.fill();
+        ctx.fillStyle = '#6b7a93'; ctx.fillRect(x0 + len / 2 - 1.5, cy + 14, 3, 11);
+        ctx.fillStyle = hot ? '#ffffff' : '#cfe4ff'; ctx.beginPath(); ctx.arc(kx, cy, hot ? 24 : 20, 0, 7); ctx.fill(); continue;
+      }
+      ctx.fillStyle = b.danger ? (hot ? '#ff9a8d' : '#e8604f') : b.on ? (hot ? '#74b8ff' : '#4da3ff') : hot ? '#40506d' : '#283143';
+      ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 14); ctx.fill();
+      ctx.globalAlpha *= b.faded ? 0.55 : 1;
+      ctx.fillStyle = b.on || b.danger ? '#06101d' : '#e8edf5'; ctx.font = '30px system-ui, sans-serif'; ctx.textAlign = b.left ? 'left' : 'center';
+      ctx.fillText(clip(ctx, b.label, b.w - 32), b.left ? b.x + 18 : b.x + b.w / 2, b.y + b.h / 2 + 2);
+    }
+    ctx.globalAlpha = 1; menu.tex.needsUpdate = true;
+  }
+  function openMenu(hand) {
+    const p = hand.pos.clone().addScaledVector(hand.dir, 0.42), away = p.clone().sub(head.pos);
+    if (away.lengthSq() < 1e-4) away.set(0, 0, -1).applyQuaternion(head.quat);
+    p.copy(head.pos).addScaledVector(away.normalize(), Math.max(0.5, p.distanceTo(head.pos)));
+    menu.mesh.position.copy(p); menu.mesh.lookAt(head.pos);
+    menu.open = true; menu.used = performance.now(); menu.confirm = null; uiDirty = true;
+    vrToast.until = 0; // don't cover the menu
+  }
+  function closeMenu() { menu.open = false; menu.hover = null; menu.confirm = null; if (action?.type === 'slider') action = null; }
+  function menuPoint(hand) { // where the ray meets the menu plane, in canvas pixels
+    const n = new V3(0, 0, 1).applyQuaternion(menu.mesh.quaternion), den = hand.dir.dot(n);
+    if (den > -0.05) return null;
+    const t = menu.mesh.position.clone().sub(hand.pos).dot(n) / den; if (t < 0) return null;
+    const p = hand.pos.clone().addScaledVector(hand.dir, t).sub(menu.mesh.position).applyQuaternion(menu.mesh.quaternion.clone().invert());
+    return { t, x: (p.x / menu.mw + 0.5) * menu.w, y: (0.5 - p.y / menu.mh) * menu.h };
+  }
+
+  /* ---------------------------------------------------- picking by box */
+  const inv = new M4(), ro = new V3(), rd = new V3();
+  /** Ray against the model's own rotated box, grown by `grow` meters. Works from inside the box, where it returns the way out. */
+  function hitBox(m, hand, grow = 0) {
+    m.root.updateMatrixWorld(true);
+    inv.copy(m.root.matrixWorld).invert();
+    ro.copy(hand.pos).applyMatrix4(inv); rd.copy(hand.dir).transformDirection(inv).divideScalar(m.root.scale.x);
+    let a = -Infinity, b = Infinity; const g = grow / m.root.scale.x;
+    for (const k of 'xyz') {
+      const h = m.half[k] + g;
+      if (Math.abs(rd[k]) < 1e-12) { if (Math.abs(ro[k]) > h) return null; continue; }
+      const t1 = (-h - ro[k]) / rd[k], t2 = (h - ro[k]) / rd[k];
+      a = Math.max(a, Math.min(t1, t2)); b = Math.min(b, Math.max(t1, t2));
+    }
+    if (b < Math.max(a, 0)) return null;
+    return { model: m, t: a > 0 ? a : b, inside: a <= 0 };
+  }
+  function pickModels(hand) {
+    const out = [];
+    for (const m of visibleModels()) {
+      let h = hitBox(m, hand);
+      if (!h) { // aim assist: about 2 degrees
+        const near = Math.max(0, m.root.position.distanceTo(hand.pos));
+        h = hitBox(m, hand, near * 0.035);
+        if (h && !h.inside) h.assist = true; else h = null;
+      }
+      if (h) out.push(h);
+    }
+    return out.sort((p, q) => (p.assist ? 1 : 0) - (q.assist ? 1 : 0) || p.t - q.t);
+  }
+
+  /* --------------------------------------------- bounding boxes and handles */
+  const AXES = ['x', 'y', 'z'], AXIS_COLOR = { x: 0xff6b5e, y: 0x6fdc7c, z: 0x5aa2ff };
+  const axisQuat = AXES.map(k => new Q4().setFromUnitVectors(new V3(0, 1, 0), new V3(k === 'x' ? 1 : 0, k === 'y' ? 1 : 0, k === 'z' ? 1 : 0)));
+  const EDGES = [];
+  for (let a = 0; a < 3; a++) for (const s of [-1, 1]) for (const t of [-1, 1]) { const d = [0, 0, 0]; d[(a + 1) % 3] = s; d[(a + 2) % 3] = t; EDGES.push({ a, dir: new V3(...d) }); }
+  const lineGeo = new THREE.CylinderGeometry(1, 1, 1, 6), lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const tmpM = new M4(), tmpP = new V3(), tmpQ = new Q4(), tmpS = new V3();
+
+  function updateBox(m) {
+    const show = m.root.visible && (state.boxes === 'all' || (state.boxes === 'selected' && m === state.selected));
+    if (!show) { if (m.lines) m.lines.visible = false; return; }
+    if (!m.lines) { m.lines = new THREE.InstancedMesh(lineGeo, lineMat, 12); m.lines.frustumCulled = false; m.lines.setColorAt(0, new Color()); scene.add(m.lines); }
+    m.lines.visible = true;
+    const c = new Color(m === state.selected ? 0x4da3ff : 0x8b99ad);
+    EDGES.forEach((e, i) => {
+      tmpP.copy(e.dir).multiply(m.half).applyMatrix4(m.root.matrixWorld);
+      tmpQ.copy(m.root.quaternion).multiply(axisQuat[e.a]);
+      const th = Math.max(0.2, viewPos.distanceTo(tmpP)) * 0.0011;
+      tmpS.set(th, 2 * m.half[AXES[e.a]] * m.root.scale.x, th);
+      m.lines.setMatrixAt(i, tmpM.compose(tmpP, tmpQ, tmpS)); m.lines.setColorAt(i, c);
+    });
+    m.lines.instanceMatrix.needsUpdate = true; m.lines.instanceColor.needsUpdate = true;
+  }
+
+  const handleGroup = new THREE.Group(); handleGroup.visible = false; scene.add(handleGroup);
+  const handles = [];
+  {
+    const cube = new THREE.BoxGeometry(1, 1, 1), bar = new THREE.CylinderGeometry(0.32, 0.32, 1, 12), cone = new THREE.ConeGeometry(0.55, 1.2, 16);
+    const add = (type, geo, color, dir, a) => { const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, toneMapped: false })); mesh.frustumCulled = false; handleGroup.add(mesh); handles.push({ type, mesh, color, dir, a, size: 0 }); };
+    for (let i = 0; i < 8; i++) add('scale', cube, 0xffffff, new V3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1));
+    for (const e of EDGES) add('rotate', bar, AXIS_COLOR[AXES[e.a]], e.dir, e.a);
+    for (let a = 0; a < 3; a++) for (const s of [-1, 1]) { const d = new V3(); d[AXES[a]] = s; add('move', cone, AXIS_COLOR[AXES[a]], d, a); }
+  }
+  const up = new V3(0, 1, 0);
+  function updateHandles() {
+    const m = state.selected;
+    handleGroup.visible = !!m && m.root.visible && state.handles && presenting;
+    if (!handleGroup.visible) return;
+    m.root.updateMatrixWorld(true);
+    const s = m.root.scale.x, limit = Math.max(m.half.x, m.half.y, m.half.z) * s * 0.24;
+    const inside = hitBox(m, { pos: viewPos, dir: up })?.inside;
+    for (const h of handles) {
+      tmpP.copy(h.dir).multiply(m.half).applyMatrix4(m.root.matrixWorld);
+      const size = Math.min(limit, Math.max(0.25, viewPos.distanceTo(tmpP)) * 0.026);
+      h.size = size; h.mesh.visible = true; h.mesh.position.copy(tmpP);
+      if (h.type === 'scale') { h.mesh.quaternion.copy(m.root.quaternion); h.mesh.scale.setScalar(size); }
+      else if (h.type === 'rotate') { h.mesh.quaternion.copy(m.root.quaternion).multiply(axisQuat[h.a]); h.mesh.scale.set(size, Math.min(size * 2.6, m.half[AXES[h.a]] * s * 0.7), size); }
+      else {
+        const n = h.dir.clone().applyQuaternion(m.root.quaternion);
+        h.mesh.quaternion.setFromUnitVectors(up, n); h.mesh.position.addScaledVector(n, size * 0.9); h.mesh.scale.setScalar(size);
+        h.mesh.visible = inside || viewPos.clone().sub(tmpP).dot(n) > 0;
+      }
+      h.mesh.material.color.set(action?.handle === h || hoverHandle === h ? 0xffd84d : h.color);
+    }
+  }
+  function pickHandle(hand) {
+    if (!handleGroup.visible) return null;
+    const front = hitBox(state.selected, hand), limit = front && !front.inside ? front.t : Infinity;
+    let best = null;
+    for (const h of handles) {
+      if (!h.mesh.visible) continue;
+      const to = h.mesh.position.clone().sub(hand.pos), t = to.dot(hand.dir); if (t < 0) continue;
+      const r = Math.max(h.size * 0.95, t * 0.017), off = to.addScaledVector(hand.dir, -t).length();
+      if (off > r || t > limit + r * 1.5) continue; // skip handles behind the model
+      const score = off / r + t * 0.05; if (!best || score < best.score) best = { handle: h, t, score };
+    }
+    return best;
+  }
+
+  /* -------------------------------------------------------------- actions */
+  let action = null, latch = null, override = null, hoverModel = null, hoverHandle = null;
+
+  function startGrab(m, hand, dist) {
+    action = { type: 'grab', model: m, dist: Math.max(0.02, dist), pos: m.root.position.clone().sub(hand.pos).applyQuaternion(hand.quat.clone().invert()), quat: hand.quat.clone().invert().multiply(m.root.quaternion) };
+  }
+  function startRotate(m, hand, back) { action = { type: 'rotate', model: m, from: hand.quat.clone().invert().multiply(m.root.quaternion), back }; }
+
+  /** Tracks how far the controller has dragged along a fixed line in the room. */
+  function lineDrag(hand, origin, dir) {
+    const useRay = Math.abs(hand.dir.dot(dir)) < 0.9;
+    const held = origin.clone().sub(hand.pos).applyQuaternion(hand.quat.clone().invert());
+    const at = h => {
+      if (!useRay) return held.clone().applyQuaternion(h.quat).add(h.pos).sub(origin).dot(dir);
+      const w = origin.clone().sub(h.pos), b = dir.dot(h.dir);
+      return (b * h.dir.dot(w) - dir.dot(w)) / Math.max(0.08, 1 - b * b);
+    };
+    const start = at(hand); return h => at(h) - start;
+  }
+  function startHandle(h, hand) {
+    const m = state.selected, r = m.root, at = h.dir.clone().multiply(m.half).applyMatrix4(r.matrixWorld);
+    action = { type: 'handle', handle: h, model: m, pos0: r.position.clone(), quat0: r.quaternion.clone(), scale0: r.scale.x };
+    if (h.type === 'scale') {
+      action.anchor = h.dir.clone().negate().multiply(m.half).applyMatrix4(r.matrixWorld);
+      action.len = at.distanceTo(action.anchor); action.drag = lineDrag(hand, at, at.clone().sub(action.anchor).normalize());
+    } else if (h.type === 'move') { action.dir = h.dir.clone().applyQuaternion(r.quaternion); action.drag = lineDrag(hand, at, action.dir); }
+    else {
+      action.axis = new V3().setComponent(h.a, 1).applyQuaternion(r.quaternion);
+      const arm = at.clone().sub(r.position); action.arm = arm.length();
+      const turn = action.axis.clone().cross(arm).normalize();
+      if (Math.abs(turn.dot(hand.dir)) > 0.8) { // the edge would move toward or away from you, so follow sideways motion instead
+        const side = action.axis.clone().cross(hand.dir).normalize(); turn.copy(side.dot(turn) < 0 ? side.negate() : side);
+      }
+      action.drag = lineDrag(hand, at, turn);
+    }
+  }
+  const scaleLimits = m => [0.005 / m.longest, 500 / m.longest];
+  function stepScale(m, factor) { const [lo, hi] = scaleLimits(m), s = clamp(m.root.scale.x * factor, lo, hi), f = s / m.root.scale.x; m.root.scale.setScalar(s); return f; }
+
+  function updateAction(hand, stick, dt) {
+    const a = action, r = a.model?.root;
+    if (a.type === 'grab') {
+      if (stick.y) { const d = clamp(a.dist + stick.y * dt * Math.max(0.35, a.dist * 1.4), 0.02, 60); a.pos.z -= d - a.dist; a.dist = d; }
+      if (stick.x) { const f = stepScale(a.model, Math.exp(stick.x * dt * 1.3)); a.pos.z += a.dist; a.pos.multiplyScalar(f); a.pos.z -= a.dist; }
+      r.position.copy(a.pos).applyQuaternion(hand.quat).add(hand.pos); r.quaternion.copy(hand.quat).multiply(a.quat).normalize();
+    } else if (a.type === 'rotate') r.quaternion.copy(hand.quat).multiply(a.from).normalize();
+    else if (a.type === 'handle') {
+      const d = a.drag(hand);
+      if (a.handle.type === 'scale') {
+        const [lo, hi] = scaleLimits(a.model), s = clamp(a.scale0 * clamp(1 + d / a.len, 0.01, 50), lo, hi);
+        r.scale.setScalar(s); r.position.copy(a.pos0).sub(a.anchor).multiplyScalar(s / a.scale0).add(a.anchor);
+      } else if (a.handle.type === 'move') r.position.copy(a.pos0).addScaledVector(a.dir, d);
+      else r.quaternion.setFromAxisAngle(a.axis, d / a.arm).multiply(a.quat0).normalize();
+    } else if (a.type === 'slider') {
+      const p = menuPoint(hand); menu.used = performance.now();
+      if (p) { const b = menu.widgets.find(w => w.id === a.id); if (b && !b.off) { b.set(clamp((p.x - b.x - 18) / (b.w - 36), 0, 1)); uiDirty = true; } }
+    }
+    if (a.model) a.model.placedInXR = true;
+  }
+
+  /* ---------------------------------------------------------- controllers */
+  const pads = new Map();
+  let active = null;
+  const ray = new THREE.Mesh(new THREE.CylinderGeometry(0.0012, 0.0012, 1, 8).rotateX(-Math.PI / 2).translate(0, 0, -0.5), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, depthWrite: false, toneMapped: false }));
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, toneMapped: false }));
+  // The camera image shows the real controller. This stands in for it when passthrough is off.
+  const stand = new THREE.Mesh(new THREE.CapsuleGeometry(0.017, 0.09, 4, 12).rotateX(Math.PI / 2).translate(0, 0, 0.05), new THREE.MeshStandardMaterial({ color: 0xc7d0dd, roughness: 0.6, envMap }));
+  for (const o of [ray, dot, stand]) { o.visible = false; o.frustumCulled = false; scene.add(o); }
+  ray.renderOrder = 1001; dot.renderOrder = 1002;
+
+  function readPad(src, frame, space, dt) {
+    let p = pads.get(src);
+    if (!p) { p = { src, pos: new V3(), quat: new Q4(), dir: new V3(0, 0, -1), offset: null, fix: new V3(), tracked: null, seen: false, down: src.gamepad.buttons.map(b => b.pressed), pressed: [], released: [], stick: { x: 0, y: 0 }, axis: null }; pads.set(src, p); }
+    const pose = frame.getPose(src.targetRaySpace, space), before = p.pos.clone();
+    if (pose) p.quat.copy(pose.transform.orientation);
+    // Some devices mark every controller position as emulated, so that flag only counts once it has been seen off.
+    const grip = src.gripSpace ? frame.getPose(src.gripSpace, space) : null, emulated = !!(grip ?? pose)?.emulatedPosition;
+    if (pose && !emulated) p.flagWorks = true;
+    const good = !!pose && !(emulated && p.flagWorks);
+    if (good) { p.pos.copy(pose.transform.position); p.offset = p.pos.clone().sub(head.pos); }
+    else if (p.offset) p.pos.copy(head.pos).add(p.offset); // out of the headset's sight: last good place relative to the head
+    if (p.tracked !== null && p.tracked !== good) p.fix.copy(before).sub(p.pos); // ease over the switch instead of jumping
+    p.tracked = good; p.fix.multiplyScalar(Math.exp(-dt / 0.07)); p.pos.add(p.fix);
+    if (pose) p.seen = true;
+    p.dir.set(0, 0, -1).applyQuaternion(p.quat);
+    const now = src.gamepad.buttons.map(b => b.pressed);
+    p.pressed = now.map((v, i) => v && !p.down[i]); p.released = now.map((v, i) => !v && p.down[i]); p.down = now;
+    // Only the stronger stick direction counts. It has to be clearly beaten before the other one takes over.
+    const ax = src.gamepad.axes, x = ax[2] ?? 0, y = -(ax[3] ?? 0), X = Math.abs(x), Y = Math.abs(y);
+    if (Math.max(X, Y) < 0.2) p.axis = null; else if (!p.axis) p.axis = X > Y ? 'x' : 'y'; else if (p.axis === 'x' && Y > X * 1.5) p.axis = 'y'; else if (p.axis === 'y' && X > Y * 1.5) p.axis = 'x';
+    const curve = v => { const n = clamp((Math.abs(v) - 0.2) / 0.75, 0, 1); return Math.sign(v) * n * n; };
+    p.stick.x = p.axis === 'x' ? curve(x) : 0; p.stick.y = p.axis === 'y' ? curve(y) : 0;
+    return p;
+  }
+  function buzz(p, power = 0.25, ms = 15) { try { const g = p.src.gamepad; (g.hapticActuators?.[0]?.pulse?.(power, ms) ?? g.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: power, weakMagnitude: power }))?.catch?.(() => {}); } catch {} }
+  function cancelInput() { action = null; latch = null; override = null; hoverModel = null; hoverHandle = null; }
+
+  function updateInput(frame, space, dt) {
+    const session = frame.session, live = [];
+    if (session.visibilityState === 'visible') for (const s of session.inputSources) if (s.gamepad && !s.hand && s.targetRayMode === 'tracked-pointer') live.push(readPad(s, frame, space, dt));
+    for (const [src, p] of pads) if (!live.includes(p)) { pads.delete(src); if (active === p) { active = null; cancelInput(); } }
+    // Whichever controller was used last is the one that points, so the other can be put down.
+    if (!action) for (const p of live) if (p !== active && (p.pressed.some(Boolean) || p.axis)) { active = p; latch = override = null; }
+    active ??= live.find(p => p.src.handedness === 'right') ?? live[0] ?? null;
+    const p = active;
+    ray.visible = dot.visible = stand.visible = false; hoverHandle = null;
+    if (!p || !p.seen) return;
+
+    const [trigger, grip, , , aBtn, bBtn] = p.pressed;
+    if (bBtn) { if (menu.open) closeMenu(); else openMenu(p); }
+    let reach = 3, touching = false, wasHover = hoverModel;
+
+    if (action) {
+      if (action.type === 'grab' && grip) startRotate(action.model, p, action.dist);
+      else if (action.type === 'rotate' && !p.down[1]) { if (p.down[0]) startGrab(action.model, p, action.back ?? action.model.root.position.distanceTo(p.pos)); else action = null; }
+      else if (action.type !== 'rotate' && !p.down[0]) action = null;
+    }
+    if (action) {
+      updateAction(p, p.stick, dt); touching = true;
+      if (action.type === 'grab') reach = action.dist;
+      else if (action.type === 'slider') reach = menuPoint(p)?.t ?? 0.5;
+      else if (action.type === 'handle') reach = Math.max(0.02, action.handle.mesh.position.clone().sub(p.pos).dot(p.dir));
+      else reach = hitBox(action.model, p)?.t ?? action.model.root.position.distanceTo(p.pos);
+    } else {
+      const mp = menu.open ? menuPoint(p) : null, onMenu = mp && mp.x > -20 && mp.x < menu.w + 20 && mp.y > -20 && mp.y < menu.h + 20;
+      const over = onMenu ? menu.widgets.find(w => !w.text && !w.off && mp.x >= w.x && mp.x <= w.x + w.w && mp.y >= w.y && mp.y <= w.y + w.h) : null;
+      if ((over?.id ?? null) !== menu.hover) { menu.hover = over?.id ?? null; uiDirty = true; if (over) buzz(p, 0.12, 8); }
+      if (onMenu) {
+        menu.used = performance.now(); reach = mp.t; touching = true; hoverModel = null; latch = null;
+        if (p.stick.y && models.length > ROWS && performance.now() - (menu.scrolled ?? 0) > 180) { menu.scrolled = performance.now(); menu.scroll -= Math.sign(p.stick.y); uiDirty = true; }
+        if (trigger && over) {
+          buzz(p);
+          if (over.slider) action = { type: 'slider', id: over.id }; else { if (over.id !== 'del') menu.confirm = null; over.click(); }
+          uiDirty = true;
+        }
+      } else {
+        const hh = latch ? null : pickHandle(p), hits = pickModels(p);
+        if (override && !hits.some(h => h.model === override)) override = null;
+        let hit = hits.find(h => h.model === (latch?.model ?? override)) ?? (latch ? null : hits[0]);
+        if (aBtn) {
+          if (hits.length) { const i = hits.findIndex(h => h.model === state.selected); hit = hits[(i + 1) % hits.length]; override = hit.model; select(hit.model); buzz(p); }
+          else { select(null); override = null; }
+        }
+        hoverModel = latch?.model ?? hit?.model ?? null;
+        if (hh && !aBtn) {
+          hoverHandle = hh.handle; hoverModel = state.selected; reach = hh.t; touching = true;
+          if (trigger) { startHandle(hh.handle, p); buzz(p); } else if (grip) { startRotate(state.selected, p); buzz(p); }
+        } else if (hoverModel) {
+          reach = hit?.t ?? hoverModel.root.position.distanceTo(p.pos); touching = true;
+          if (trigger) { select(hoverModel); startGrab(hoverModel, p, reach); latch = null; buzz(p); }
+          else if (grip) { select(hoverModel); startRotate(hoverModel, p); latch = null; buzz(p); }
+        }
+        // The stick also works on a model you only point at. It stays on that model until the stick is released.
+        if (!action && hoverModel && (p.stick.x || p.stick.y)) {
+          latch ??= { model: hoverModel, dist: reach };
+          const r = latch.model.root; r.updateMatrixWorld(true);
+          if (p.stick.y) { const d = clamp(latch.dist + p.stick.y * dt * Math.max(0.35, latch.dist * 1.4), 0.02, 60); r.position.addScaledVector(p.dir, d - latch.dist); latch.dist = d; }
+          if (p.stick.x) { const pivot = p.pos.clone().addScaledVector(p.dir, latch.dist), f = stepScale(latch.model, Math.exp(p.stick.x * dt * 1.3)); r.position.sub(pivot).multiplyScalar(f).add(pivot); }
+          latch.model.placedInXR = true; reach = latch.dist;
+        }
+        if (!p.axis) latch = null;
+      }
+    }
+    if (hoverModel !== wasHover && hoverModel && !action) buzz(p, 0.12, 8);
+    ray.visible = true; ray.position.copy(p.pos); ray.quaternion.copy(p.quat); ray.scale.set(1, 1, Math.max(0.01, reach));
+    ray.material.color.set(action ? 0xffd84d : touching ? 0x4da3ff : 0xffffff); ray.material.opacity = touching ? 0.8 : 0.35;
+    dot.visible = touching; dot.position.copy(p.pos).addScaledVector(p.dir, reach); dot.scale.setScalar(Math.max(0.2, viewPos.distanceTo(dot.position)) * 0.005); dot.material.color.copy(ray.material.color);
+    stand.visible = !state.passthrough; stand.position.copy(p.pos); stand.quaternion.copy(p.quat);
+  }
+
+  /* -------------------------------------------------------------- session */
+  const viewPos = new V3();
+  let mode = null, arrange = false, desk = null;
+  (async () => {
+    const b = $('enter'), note = t => { $('enterNote').hidden = false; $('enterNote').textContent = t; };
+    const can = async m => { try { return await navigator.xr.isSessionSupported(m); } catch { return false; } };
+    if (navigator.xr) mode = await can('immersive-ar') ? 'immersive-ar' : await can('immersive-vr') ? 'immersive-vr' : null;
+    b.textContent = mode ? 'Enter VR' : 'VR not available here'; b.disabled = !mode;
+    if (!isSecureContext) note('VR needs a secure address that starts with https://.');
+    else if (!mode) note('Open this page in the Meta Quest browser to enter VR. You can preview models here.');
+    else if (mode === 'immersive-vr') note('This device has no passthrough, so a plain background is used.');
+  })();
+  $('enter').onclick = async () => {
+    $('enter').disabled = true;
+    try {
+      const session = await navigator.xr.requestSession(mode, { requiredFeatures: ['local-floor'], optionalFeatures: ['layers'] });
+      desk = { pos: camera.position.clone(), quat: camera.quaternion.clone() };
+      await renderer.xr.setSession(session);
+    } catch (e) { console.error(e); toast('VR could not start: ' + e.message, 8000); }
+    $('enter').disabled = false;
+  };
+  renderer.xr.addEventListener('sessionstart', () => {
+    presenting = true; arrange = true; head.valid = false; orbit.enabled = false; pads.clear(); active = null; cancelInput(); closeMenu();
+    if (renderer.xr.getSession().environmentBlendMode === 'opaque') state.passthrough = false;
+    renderer.xr.getReferenceSpace().addEventListener('reset', e => {
+      if (!e.transform) return;
+      // The room's origin moved, so move every model the opposite way to keep it in the same real place.
+      const back = new M4().fromArray(e.transform.inverse.matrix), q = new Q4().setFromRotationMatrix(back);
+      for (const o of [...models.map(m => m.root), menu.mesh]) { o.position.applyMatrix4(back); o.quaternion.premultiply(q); }
+      for (const p of pads.values()) p.offset = null;
+      cancelInput();
+    });
+  });
+  renderer.xr.addEventListener('sessionend', () => {
+    presenting = false; orbit.enabled = true; pads.clear(); active = null; cancelInput(); closeMenu();
+    for (const o of [ray, dot, stand, menu.mesh, vrToast.mesh, backdrop]) o.visible = false;
+    head.pos.set(0, 1.6, 0); head.quat.identity();
+    if (desk) { camera.position.copy(desk.pos); camera.quaternion.copy(desk.quat); }
+    camera.scale.setScalar(1); camera.near = NEAR; resize(); frameModels();
+  });
+
+  /** Moves everything arranged on the page so that it is in front of the person entering VR. */
+  function arrangeAroundHead() {
+    const fwd = new V3(0, 0, -1).applyQuaternion(head.quat), yaw = new Q4().setFromAxisAngle(up, Math.atan2(-fwd.x, -fwd.z));
+    for (const m of models) if (!m.placedInXR) { m.root.position.applyQuaternion(yaw).add(new V3(head.pos.x, 0, head.pos.z)); m.root.quaternion.premultiply(yaw); m.placedInXR = true; }
+    toast('Hold trigger: grab · Stick: distance and scale\nGrip: rotate in place · A or X: next model · B or Y: menu', 8000);
+  }
+
+  function resize() {
+    if (renderer.xr.isPresenting) return;
+    renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize); resize();
+
+  let last = 0;
+  const local = new V3();
+  renderer.setAnimationLoop((time, frame) => {
+    const dt = clamp((time - last) / 1000, 0, 0.05); last = time;
+    const now = performance.now();
+    if (presenting && frame) {
+      const space = renderer.xr.getReferenceSpace(), pose = space && frame.getViewerPose(space);
+      if (pose) {
+        head.pos.copy(pose.transform.position); head.quat.copy(pose.transform.orientation); viewPos.copy(head.pos);
+        if (!head.valid) { head.valid = true; if (arrange) { arrange = false; arrangeAroundHead(); } }
+      }
+      if (head.valid) updateInput(frame, space, dt);
+
+      const idle = now - menu.used;
+      if (menu.open && idle > MENU_IDLE) closeMenu();
+      menu.mesh.visible = menu.open; menu.mesh.material.opacity = clamp((MENU_IDLE - idle) / 300, 0, 1);
+      if (menu.open && uiDirty) drawMenu();
+
+      vrToast.mesh.visible = now < vrToast.until;
+      if (vrToast.mesh.visible) {
+        const goal = new V3(0, menu.open ? 0.3 : -0.24, -1).applyQuaternion(head.quat).add(head.pos), mesh = vrToast.mesh;
+        mesh.position.lerp(goal, mesh.position.distanceTo(goal) > 1 ? 1 : 1 - Math.exp(-dt * 6)); mesh.lookAt(head.pos);
+      }
+    } else viewPos.copy(camera.position);
+
+    // Close to a model the near plane shrinks to almost nothing, so faces don't vanish as you move through them.
+    let gap = Infinity;
+    for (const m of models) {
+      m.root.updateMatrixWorld(true);
+      if (m.root.visible) {
+        local.copy(viewPos).applyMatrix4(inv.copy(m.root.matrixWorld).invert());
+        gap = Math.min(gap, Math.hypot(...AXES.map(k => Math.max(0, Math.abs(local[k]) - m.half[k]))) * m.root.scale.x);
+      }
+      updateBox(m);
+    }
+    const near = gap < (camera.near === NEAR_CLOSE ? 0.4 : 0.3) ? NEAR_CLOSE : NEAR;
+    if (near !== camera.near) { camera.near = near; if (!presenting) camera.updateProjectionMatrix(); }
+    updateHandles();
+    backdrop.visible = presenting && !state.passthrough; backdrop.position.copy(viewPos);
+    grid.visible = !presenting || !state.passthrough;
+    renderer.render(scene, camera);
+  });
+
+  window.vrglb = { THREE, scene, camera, renderer, models, state, menu, head, handles, loadFiles, get action() { return action; }, get active() { return active; }, get hover() { return hoverModel; } }; // for the browser console
+}
+</script>
+</body>
+</html>
