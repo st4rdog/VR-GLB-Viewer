@@ -1240,7 +1240,7 @@ async function runViewer() {
     if (navigator.xr) mode = await can('immersive-ar') ? 'immersive-ar' : await can('immersive-vr') ? 'immersive-vr' : null;
     b.textContent = mode ? 'Enter VR' : 'VR not available here'; b.disabled = !mode;
     if (!isSecureContext) note('VR needs a secure address that starts with https://.');
-    else if (!mode) note('Open this page in the Meta Quest browser to enter VR. You can preview models here.');
+    else if (!mode) note('Open this page in the Meta Quest browser to enter VR. You can preview models here, but full passthrough, position/rotation/scaling and lighting available in VR only.');
     else if (mode === 'immersive-vr') note('This device has no passthrough, so a plain background is used.');
   })();
   $('enter').onclick = async () => {
