@@ -358,7 +358,7 @@ async function runViewer() {
 
   /* --------------------------------------------------------------- models */
   const models = [];
-  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: 0.5, edges: true, light: null, lastLight: null, recent: null, lights: true, bulbs: true, shadows: 'med' }; // poly: share of triangles kept in VR, 0 = off; a model's own setting wins. sharpen: 0 = off, 0.5 = normal, 1 = double
+  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: 0.5, edges: true, light: null, lastLight: null, recent: null, lights: true, bulbs: true, lightUnlit: false, shadows: 'med' }; // poly: share of triangles kept in VR, 0 = off; a model's own setting wins. sharpen: 0 = off, 0.5 = normal, 1 = double
   const head = { pos: new V3(0, 1.6, 0), quat: new Q4(), valid: false };
   let presenting = false, uiDirty = true;
 
@@ -405,6 +405,36 @@ async function runViewer() {
   }
   function changed() { uiDirty = shadowsStale = true; renderList(); }
 
+  /** Adds the model's sliders and the lighting settings to a material's shader. `flat` is for unlit models: evenly lit by the surroundings, plus the added lights. */
+  function dress(m, look, flat) {
+    // The sliders act in the shader because roughness maps can only be multiplied down from outside, never made rougher.
+    m.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, { uRough: look.rough, uSpec: look.spec, uBright: look.bright, uFlat: look.flat, uAmbient: ambient });
+      sh.fragmentShader = 'uniform float uRough;\nuniform float uSpec;\nuniform float uBright;\nuniform float uFlat;\nuniform vec3 uAmbient;\n' + sh.fragmentShader
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = uRough < 0.5 ? roughnessFactor * uRough * 2.0 : mix(roughnessFactor, 1.0, uRough * 2.0 - 1.0);')
+        .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= min(1.0, uSpec) * min(1.0, 2.0 - uRough * 2.0);') // else dulled metals would turn dark
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= uBright;\nreflectedLight.directSpecular *= uSpec * uBright;\n' + (flat
+          ? 'reflectedLight.indirectDiffuse = diffuseColor.rgb * uFlat * uAmbient;\nreflectedLight.indirectSpecular = vec3(0.0);'
+          : 'reflectedLight.indirectDiffuse *= uAmbient;\nreflectedLight.indirectSpecular *= uSpec * uAmbient;\n#ifdef USE_CLEARCOAT\nclearcoatSpecularDirect *= uBright;\nclearcoatSpecularIndirect *= uAmbient;\n#endif'));
+    };
+    m.customProgramCacheKey = () => flat ? 'vrglb-flat' : 'vrglb-look';
+  }
+  /** Unlit materials ignore lights. When the Lighting tab asks for it, each is swapped for a lightable twin that looks the same until a light is added. */
+  function showUnlit(m, on = state.lightUnlit) {
+    const twinOf = new Map(), plainOf = new Map();
+    for (const e of [...m.mats]) if (e.mat.isMeshBasicMaterial) {
+      const b = e.mat;
+      if (on && !e.twin) {
+        e.twin = new THREE.MeshStandardMaterial({ name: b.name, map: b.map, color: e.color, vertexColors: b.vertexColors, alphaMap: b.alphaMap, alphaTest: b.alphaTest, opacity: b.opacity, transparent: b.transparent, depthWrite: b.depthWrite, side: b.side, roughness: 1, metalness: 0, toneMapped: false });
+        dress(e.twin, m.look, true); m.mats.push({ mat: e.twin, color: null, emissive: 1, coat: 0 });
+      }
+      if (e.twin) { twinOf.set(b, e.twin); plainOf.set(e.twin, b); }
+    }
+    if (!twinOf.size) return;
+    const swap = a => (on ? twinOf : plainOf).get(a) ?? a;
+    m.content.traverse(o => { if (o.isMesh && o.geometry.attributes.normal) o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material); }); // without normals a light has nothing to act on
+  }
+
   /** Each model owns its materials, so its brightness can differ from its duplicates'. */
   function ownMaterials(content, look) {
     const map = new Map(), out = [];
@@ -417,15 +447,7 @@ async function runViewer() {
         if (m.transmission > 0) { // Refraction can't see the camera image and would show black, so use plain transparency.
           m.opacity *= 1 - 0.75 * m.transmission; m.transmission = 0; m.transparent = true; m.depthWrite = false;
         }
-        // The sliders act in the shader because roughness maps can only be multiplied down from outside, never made rougher.
-        m.onBeforeCompile = sh => {
-          sh.uniforms.uRough = look.rough; sh.uniforms.uSpec = look.spec; sh.uniforms.uBright = look.bright; sh.uniforms.uAmbient = ambient;
-          sh.fragmentShader = 'uniform float uRough;\nuniform float uSpec;\nuniform float uBright;\nuniform vec3 uAmbient;\n' + sh.fragmentShader
-            .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = uRough < 0.5 ? roughnessFactor * uRough * 2.0 : mix(roughnessFactor, 1.0, uRough * 2.0 - 1.0);')
-            .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= min(1.0, uSpec) * min(1.0, 2.0 - uRough * 2.0);') // else dulled metals would turn dark
-            .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= uBright;\nreflectedLight.directSpecular *= uSpec * uBright;\nreflectedLight.indirectDiffuse *= uAmbient;\nreflectedLight.indirectSpecular *= uSpec * uAmbient;\n#ifdef USE_CLEARCOAT\nclearcoatSpecularDirect *= uBright;\nclearcoatSpecularIndirect *= uAmbient;\n#endif');
-        };
-        m.customProgramCacheKey = () => 'vrglb-look';
+        dress(m, look);
       } else m.toneMapped = false; // unlit colors are shown exactly as authored
       out.push({ mat: m, color: (src.userData.baseColor ?? m.color)?.clone(), emissive: src.userData.baseEmissive ?? m.emissiveIntensity, coat: src.userData.baseCoat ?? m.clearcoat ?? 0 });
       m.userData = { ...m.userData, baseColor: out.at(-1).color, baseEmissive: out.at(-1).emissive, baseCoat: out.at(-1).coat };
@@ -436,7 +458,7 @@ async function runViewer() {
   }
   function applyBrightness(m) {
     const rough = m.look.rough.value, spec = m.look.spec.value;
-    m.look.bright.value = m.brightness; // for added lights; the surroundings are scaled by envMapIntensity
+    m.look.flat.value = state.env * m.brightness; m.look.bright.value = m.brightness; // for added lights; the surroundings are scaled by envMapIntensity
     for (const { mat, color, emissive, coat } of m.mats) {
       if (coat > 0) mat.clearcoat = Math.max(1e-4, coat * Math.min(1, spec, 2 - 2 * rough));
       if (mat.isMeshStandardMaterial) { mat.envMapIntensity = state.env * m.brightness; mat.emissiveIntensity = emissive * m.brightness; }
@@ -456,12 +478,12 @@ async function runViewer() {
     holder.add(content); body.add(holder); root.add(body); scene.add(root);
     const half = size.multiplyScalar(0.5);
     for (const k of 'xyz') half[k] = Math.max(half[k], longest * 0.002);
-    const look = { rough: { value: 1 }, spec: { value: 0 }, bright: { value: 1 } }; // arrives fully matte; 0.5 and 1 would show it as authored
+    const look = { rough: { value: 1 }, spec: { value: 0 }, bright: { value: 1 }, flat: { value: 1 } }; // arrives fully matte; 0.5 and 1 would show it as authored
     const m = { name, root, body, holder, content, half, longest, brightness: 1, poly: null, look, mats: ownMaterials(content, look), shared, placedInXR: false, anims: [], goal: { pos: new V3(), quat: new Q4(), scale: 1 },
       fit: longest > FIT || longest < 0.1 ? FIT / longest : 1 };
     // See-through parts let light pass, since a shadow could only be solid.
     content.traverse(o => { if (o.isMesh) { o.receiveShadow = true; o.castShadow = [o.material].flat().some(a => !(a.transparent && a.opacity < 1)); } });
-    applyBrightness(m);
+    applyBrightness(m); showUnlit(m);
     models.push(m);
     return m;
   }
@@ -487,6 +509,7 @@ async function runViewer() {
   }
 
   function duplicate(m) {
+    showUnlit(m, false); // copy the original materials
     const copy = addons.cloneSkinned(m.content);
     m.shared.refs++;
     const root = new THREE.Group(), body = new THREE.Group(), holder = new THREE.Group();
@@ -494,11 +517,11 @@ async function runViewer() {
     root.position.copy(m.root.position); root.quaternion.copy(m.root.quaternion); root.scale.copy(m.root.scale);
     const right = new V3(1, 0, 0).applyQuaternion(head.quat).setY(0).normalize();
     root.position.addScaledVector(right, Math.min(worldRadius(m) * 2, 2) + 0.1);
-    const look = { rough: { ...m.look.rough }, spec: { ...m.look.spec }, bright: { ...m.look.bright } };
+    const look = { rough: { ...m.look.rough }, spec: { ...m.look.spec }, bright: { ...m.look.bright }, flat: { ...m.look.flat } };
     const d = { ...m, cast: null, root, body, holder, lines: null, content: copy, half: m.half.clone(), look, mats: ownMaterials(copy, look), anims: m.anims.map(a => ({ ...a })), goal: { pos: new V3(), quat: new Q4(), scale: 1 }, name: m.name.replace(/ \(\d+\)$/, '') };
     let n = 2; while (models.some(o => o.name === `${d.name} (${n})`)) n++;
     d.name += ` (${n})`;
-    hold(d); applyBrightness(d); models.push(d); select(d); changed();
+    hold(d); applyBrightness(d); showUnlit(m); showUnlit(d); models.push(d); select(d); changed();
   }
   function removeModel(m) {
     if (action?.model === m) action = null;
@@ -1030,31 +1053,32 @@ async function runViewer() {
       slider('eLight', X, 196, W, 'Environment brightness (ambient light)', percent(state.env), fromLight(state.env), s => { state.env = toLight(s); models.forEach(applyBrightness); });
       colour('a', 286, 'Ambient colour', ambient, tintAll);
       const onOff = [[false, 'Off'], [true, 'On']];
-      pair('lon', 384, 'All lights', onOff, state.lights, v => { state.lights = v; relight(); });
-      pair('bul', 452, 'Show light spheres', onOff, state.bulbs, v => { state.bulbs = v; relight(); });
-      pair('sha', 520, 'Shadow quality', SHADOWS, state.shadows, v => { state.shadows = v; relight(); });
-      w.push({ panel: true, x: X - 10, y: 598, w: W + 20, h: 628 });
-      if (!l) { text(X + 8, 640, lights.length ? 'Choose a light on the left.' : 'Add a light to set its colour, brightness and shadows.', { dim: true, max: W - 16 }); return w; }
-      text(X + 8, 636, l.name, { bold: true, size: 34, max: W - 16 });
-      const act = (id, c, label, fn, o) => btn(id, X + c * (W + 10) / 4, 672, (W + 10) / 4 - 10, 64, label, fn, { size: 25, ...o }), sure = menu.confirm === l;
+      pair('lon', 376, 'All lights', onOff, state.lights, v => { state.lights = v; relight(); });
+      pair('bul', 440, 'Show light spheres', onOff, state.bulbs, v => { state.bulbs = v; relight(); });
+      pair('unl', 504, 'Light unlit models', onOff, state.lightUnlit, v => { state.lightUnlit = v; models.forEach(q => showUnlit(q)); });
+      pair('sha', 568, 'Shadow quality', SHADOWS, state.shadows, v => { state.shadows = v; relight(); });
+      w.push({ panel: true, x: X - 10, y: 634, w: W + 20, h: 592 });
+      if (!l) { text(X + 8, 674, lights.length ? 'Choose a light on the left.' : 'Add a light to set its colour, brightness and shadows.', { dim: true, max: W - 16 }); return w; }
+      text(X + 8, 668, l.name, { bold: true, size: 34, max: W - 16 });
+      const act = (id, c, label, fn, o) => btn(id, X + c * (W + 10) / 4, 700, (W + 10) / 4 - 10, 64, label, fn, { size: 25, ...o }), sure = menu.confirm === l;
       act('ldup', 0, 'Duplicate', () => addLight(l));
       act('lhide', 1, l.root.visible ? 'Turn off' : 'Turn on', () => { l.root.visible = !l.root.visible; });
       act('lreset', 2, 'Reset place', () => { l.root.visible = true; placeLight(l); });
       act('del', 3, sure ? 'Delete it?' : 'Delete', () => { if (sure) { menu.confirm = null; removeLight(l); } else menu.confirm = l; }, { danger: sure });
-      pair('typ', 746, 'Type', [['point', 'Point'], ['spot', 'Spot']], l.type, v => { if (v === 'spot' && l.type !== v) aimLight(l); l.type = v; applyLight(l); });
+      pair('typ', 772, 'Type', [['point', 'Point'], ['spot', 'Spot']], l.type, v => { if (v === 'spot' && l.type !== v) aimLight(l); l.type = v; applyLight(l); });
       const spot = l.type === 'spot', half = (W - 24) / 2;
       // Range runs from 20 cm to 10 m, and its right end means no limit (0).
-      if (spot) slider('ran', X + half + 24, 814, half, 'Range', l.range ? (l.range < 1 ? Math.round(l.range * 100) + ' cm' : l.range.toFixed(1) + ' m') : 'No limit', l.range ? Math.log(l.range / 0.2) / Math.log(50) : 1, s => { l.range = s > 0.98 ? 0 : 0.2 * 50 ** s; applyLight(l); });
-      slider('lLight', X, 814, spot ? half : W, 'Brightness', percent(l.brightness), fromLight(l.brightness), s => { l.brightness = toLight(s); applyLight(l); });
-      colour('l', 908, 'Colour', l, () => applyLight(l));
-      pair('lsh', 1004, 'Shadows', onOff, l.shadow, v => {
+      if (spot) slider('ran', X + half + 24, 838, half, 'Range', l.range ? (l.range < 1 ? Math.round(l.range * 100) + ' cm' : l.range.toFixed(1) + ' m') : 'No limit', l.range ? Math.log(l.range / 0.2) / Math.log(50) : 1, s => { l.range = s > 0.98 ? 0 : 0.2 * 50 ** s; applyLight(l); });
+      slider('lLight', X, 838, spot ? half : W, 'Brightness', percent(l.brightness), fromLight(l.brightness), s => { l.brightness = toLight(s); applyLight(l); });
+      colour('l', 930, 'Colour', l, () => applyLight(l));
+      pair('lsh', 1024, 'Shadows', onOff, l.shadow, v => {
         if (v && !l.shadow && shadowCount() >= MAX_SHADOWS) return toast(`Up to ${MAX_SHADOWS} lights can cast shadows.`);
         l.shadow = v; applyLight(l);
       });
-      if (l.shadow && state.shadows === 'off') text(X + 8, 1082, 'Shadow quality is off, so no shadows are drawn.', { dim: true, size: 25, max: W - 16 });
+      if (l.shadow && state.shadows === 'off') text(X + 8, 1102, 'Shadow quality is off, so no shadows are drawn.', { dim: true, size: 25, max: W - 16 });
       if (spot) {
-        slider('ang', X, 1104, half, 'Cone angle', l.angle + '°', (l.angle - 10) / 140, s => { l.angle = Math.round(10 + 140 * s); applyLight(l); });
-        slider('sof', X + half + 24, 1104, half, 'Soft edge', percent(l.soft), l.soft, s => { l.soft = s; applyLight(l); });
+        slider('ang', X, 1118, half, 'Cone angle', l.angle + '°', (l.angle - 10) / 140, s => { l.angle = Math.round(10 + 140 * s); applyLight(l); });
+        slider('sof', X + half + 24, 1118, half, 'Soft edge', percent(l.soft), l.soft, s => { l.soft = s; applyLight(l); });
       }
       return w;
     }
