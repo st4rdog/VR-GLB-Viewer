@@ -40,9 +40,7 @@
   #status.ok::before { background: var(--good); } #status.bad::before { background: var(--bad); }
   #jobs li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
   progress { width: 100%; height: 8px; accent-color: var(--accent); }
-  .check { display: flex; gap: 9px; align-items: center; margin-top: 10px; cursor: pointer; } .check input { width: 19px; height: 19px; margin: 0; accent-color: var(--accent); }
-  .help { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 13px; font-size: 14px; }
-  .help ol { margin: 8px 0; padding-left: 20px; } .help li { margin: 7px 0; } .help button { margin-top: 6px; }
+  .dots { animation: dots 1.2s ease-in-out infinite; } @keyframes dots { 50% { opacity: .1; } }
   .bad { color: var(--bad); } .good { color: var(--good); }
 </style>
 <script type="importmap">
@@ -66,8 +64,6 @@
     <p class="dim">On your PC or phone, open this address and drop your files there. Keep this page open.</p>
     <div id="link" class="link">…</div>
     <div class="row" style="margin-top:8px"><button id="newCode">New address</button><span id="netStatus" class="dim"></span></div>
-    <label class="check"><input id="vpnV" type="checkbox"> Connecting via VPN</label>
-    <div id="vpnVHelp" class="help" hidden></div>
 
     <h2>Or add models from this device</h2>
     <button id="pick">Choose files</button>
@@ -86,8 +82,6 @@
   <div class="card">
     <h1>Send models to the headset</h1>
     <p id="status">Connecting…</p>
-    <label id="vpnSRow" class="check" hidden><input id="vpnS" type="checkbox"> Connecting via VPN</label>
-    <div id="vpnSHelp" class="help" hidden></div>
     <div id="drop">
       <div>Drop models, folders or .zip files here</div>
       <div class="row"><button id="sPick">Choose files</button><button id="sFolder">Choose a folder</button></div>
@@ -111,14 +105,21 @@ const PEER_PREFIX = 'vr-glb-viewer-';
 // STUN only tells a browser its own address. There is deliberately no TURN (relay) server,
 // so files can only travel directly between the two devices.
 const PEER_OPTS = { debug: 0, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } };
+const STEP_LIMIT = 45000; // how long one step of connecting may take before it is reported and tried again
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmtSize = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
 const hashCode = decodeURIComponent(location.hash.slice(1)).trim().toUpperCase();
-const target = hashCode.match(/^([A-Z0-9]{6})(-VPN)?$/); // the upload address: a headset's code, plus -VPN to show the VPN steps
+const target = hashCode.match(/^([A-Z0-9]{6})(?:-VPN)?$/); // the upload address holds a headset's code; older bookmarks may end in -VPN
 const isSender = !!target;
 addEventListener('hashchange', () => location.reload());
+
+/** Shows a status line. A "…" at its end blinks, to show that work is going on. */
+function showStatus(el, text) {
+  const busy = text.endsWith('…'); el.textContent = busy ? text.slice(0, -1) : text;
+  if (busy) { const dots = document.createElement('span'); dots.className = 'dots'; dots.textContent = '…'; el.append(dots); }
+}
 
 let peerScript;
 function loadPeer() {
@@ -127,6 +128,7 @@ function loadPeer() {
     s.src = PEER_URL; s.crossOrigin = 'anonymous';
     s.onload = () => resolve(window.Peer);
     s.onerror = () => { peerScript = null; s.remove(); reject(new Error('Could not load PeerJS')); };
+    setTimeout(() => { if (!window.Peer) s.onerror(); }, STEP_LIMIT);
     document.head.append(s);
   });
 }
@@ -150,32 +152,6 @@ async function filesFromDrop(dt) {
 }
 const filesFromInput = input => [...input.files].map(f => ({ path: f.webkitRelativePath || f.name, blob: f }));
 
-/**
- * With a VPN on, browsers offer a page only the VPN's network path, which can't reach the other device. They also hide the device's
- * own address behind a made-up .local name, which often can't be looked up across a VPN or hotspot. That is why both devices need
- * this, even when only one runs the VPN. Browsers let a page
- * use every network path, including the real wifi, once it has microphone or camera permission (RFC 8828, mode 1).
- */
-function vpnHelp(box, intro, allowed) {
-  box.innerHTML = `${intro}<ol>
-    <li>On the device that runs the VPN, open the VPN app and turn on the setting that allows local network access. It may be called "Allow LAN traffic", "Local network sharing" or "Split tunneling".</li>
-    <li>On both devices, press this button. The browser will ask for the microphone, because that is the permission it ties this to. Nothing is recorded, and the microphone is switched off again at once.<br><button type="button">Allow direct wifi connection</button> <span></span></li>
-    </ol>If it still fails after that, the VPN or a firewall is blocking local traffic, and the VPN has to be off while you send.`;
-  const note = box.querySelector('span');
-  box.querySelector('button').onclick = async () => {
-    try {
-      if (!navigator.mediaDevices) throw new DOMException('', 'NotFoundError');
-      const ask = c => navigator.mediaDevices.getUserMedia(c);
-      const stream = await ask({ audio: true }).catch(e => { if (e.name === 'NotFoundError') return ask({ video: true }); throw e; });
-      stream.getTracks().forEach(t => t.stop());
-      note.className = 'good'; note.textContent = 'Allowed.'; allowed();
-    } catch (e) {
-      note.className = 'bad';
-      note.textContent = e.name === 'NotFoundError' ? 'This needs a microphone or camera on this device. Use step 1 instead.' : e.name === 'NotAllowedError' ? 'The permission was refused. You can change it from the icon beside the address.' : 'That did not work: ' + e.message;
-    }
-  };
-}
-
 function onDropFiles(cb) {
   let depth = 0;
   const over = on => document.body.classList.toggle('dropping', on);
@@ -189,28 +165,18 @@ function onDropFiles(cb) {
   });
 }
 
-if (isSender) runSender(target[1], !!target[2]); else runViewer();
+if (isSender) runSender(target[1]); else runViewer();
 
 /* ======================================================================== */
 /*  Sender page                                                             */
 /* ======================================================================== */
-function runSender(code, vpn) {
+function runSender(code) {
   $('sender').hidden = false;
   document.title = 'Send models to the headset';
-  const setStatus = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
+  const setStatus = (text, cls = '') => { showStatus($('status'), text); $('status').className = cls; };
+  setStatus('Connecting…');
   const queue = [];
-  let conn = null, pc = null, wake = null, current = null, retryNow = () => {};
-  $('vpnS').onchange = () => { $('vpnSHelp').hidden = !$('vpnS').checked; };
-  if (vpn) { $('vpnSRow').hidden = $('vpnSHelp').hidden = false; $('vpnS').checked = true; }
-  vpnHelp($('vpnSHelp'), '<b>Do this on the headset too</b>, even if only this device uses the VPN.', () => { if (!conn) { setStatus('Connecting…'); retryNow(); } });
-  /** After a failed attempt: which device still hides its real address, going by the addresses the two exchanged. */
-  const hides = desc => { const own = [...(desc?.sdp ?? '').matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host/gm)].map(m => m[1]); return !own.some(a => !a.endsWith('.local')); };
-  function blockedText() {
-    const here = hides(pc?.localDescription), there = hides(pc?.remoteDescription), press = 'press "Allow direct wifi connection"';
-    if (!$('vpnS').checked) return 'The headset was found, but this network blocks devices from connecting to each other. Put both on the same wifi network, not a guest network. If either one uses a VPN, tick the box below.';
-    if (here || there) return `The headset was found, but not reached yet. Still to do: ${[there && `on the headset, tick "Connecting via VPN" and ${press}`, here && `on this device, ${press} below`].filter(Boolean).join('. Then ')}.`;
-    return 'Both devices are set up correctly, but the VPN or a firewall still blocks the connection between them. Turn the VPN off while you send, or connect the headset to the same wifi or hotspot that this device uses.';
-  }
+  let conn = null, wake = null, current = null;
   const poke = () => { wake?.(); wake = null; };
 
   $('sPick').onclick = () => $('sFile').click();
@@ -290,14 +256,13 @@ function runSender(code, vpn) {
             if (stage === 'open') {
               if (Date.now() - last > 25000) return done(new Error('lost'));
               try { c.send('{"t":"ping"}'); } catch { done(new Error('lost')); }
-            } else if (Date.now() - last > 15000) done(new Error(stage === 'server' ? 'server' : 'blocked'));
+            } else if (Date.now() - last > STEP_LIMIT) done(new Error(stage === 'server' ? 'server' : 'blocked'));
           }, 3000);
           const done = err => { clearInterval(timer); reject(err); };
-          retryNow = () => done(new Error('again'));
           peer.on('error', e => done(new Error(e.type === 'peer-unavailable' ? 'absent' : stage === 'open' ? 'lost' : stage === 'server' ? 'server' : 'blocked')));
           peer.on('open', () => {
             stage = 'headset'; last = Date.now();
-            c = peer.connect(PEER_PREFIX + code, { serialization: 'raw', reliable: true }); pc = c.peerConnection;
+            c = peer.connect(PEER_PREFIX + code, { serialization: 'raw', reliable: true });
             c.on('open', () => { stage = 'open'; last = Date.now(); failures = 0; conn = c; setStatus(`Connected to headset ${code}`, 'ok'); poke(); });
             c.on('data', d => {
               last = Date.now();
@@ -312,13 +277,11 @@ function runSender(code, vpn) {
         });
       } catch (e) {
         conn = null; current?.reject(new Error('lost')); failures++;
-        if (e.message === 'blocked') $('vpnSRow').hidden = false;
         setStatus({
-          again: 'Connecting…',
           absent: `Headset ${code} was not found. Open the viewer page on the headset and check that the code matches.`,
-          blocked: e.message === 'blocked' && blockedText(),
+          blocked: 'The headset was found, but this network blocks devices from connecting to each other. Put both on the same wifi network, not a guest network. If either one uses a VPN, turn it off while you send.',
           lost: 'Connection lost. Reconnecting…',
-        }[e.message] ?? 'Could not reach the PeerJS connection service. Retrying…', e.message === 'again' ? '' : 'bad');
+        }[e.message] ?? 'Could not reach the PeerJS connection service. Retrying…', 'bad');
       }
       try { peer?.destroy(); } catch {}
       await sleep(Math.min(1500 + failures * 1000, 6000));
@@ -350,6 +313,7 @@ async function runViewer() {
   const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.shadowMap.enabled = true; // costs nothing until a light casts shadows
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local-floor');
   renderer.xr.setFoveation(EDGE_SOFTNESS);
@@ -394,12 +358,22 @@ async function runViewer() {
 
   /* --------------------------------------------------------------- models */
   const models = [];
-  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: false, edges: true }; // poly: share of triangles kept in VR, 0 = off
+  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: 0.5, edges: true, light: null, lastLight: null, recent: null, lights: true, bulbs: true, shadows: 'med' }; // poly: share of triangles kept in VR, 0 = off; a model's own setting wins. sharpen: 0 = off, 0.5 = normal, 1 = double
   const head = { pos: new V3(0, 1.6, 0), quat: new Q4(), valid: false };
   let presenting = false, uiDirty = true;
 
+  const ambient = { hue: 0.08, sat: 0, value: new Color(1, 1, 1) }; // tints the surroundings' light; also used as the shader's uniform
+
   const visibleModels = () => models.filter(m => m.root.visible);
+  /** Models and lights are selected separately, so choosing a light keeps the selected model. Selecting nothing clears both. */
   const select = m => {
+    state.recent = m;
+    if (m?.isLight) {
+      const i = lights.indexOf(m); menu.lightScroll = clamp(menu.lightScroll, i - LIGHT_ROWS + 1, i);
+      if (state.light !== m) menu.confirm = null;
+      state.light = state.lastLight = m; uiDirty = true; return;
+    }
+    if (!m) { state.light = null; uiDirty = true; }
     if (m) { state.last = m; const i = models.indexOf(m); menu.scroll = clamp(menu.scroll, i - ROWS + 1, i); }
     if (state.selected !== m) { state.selected = m; menu.confirm = null; menu.animScroll = 0; changed(); }
   };
@@ -408,24 +382,28 @@ async function runViewer() {
 
   // Controls move a model's goal, and the visible model eases toward it. hold() makes the goal match what is visible now.
   const hold = m => { m.goal.pos.copy(m.root.position); m.goal.quat.copy(m.root.quaternion); m.goal.scale = m.root.scale.x; };
+  const TURN = { x: new V3(1, 0, 0), y: new V3(0, 1, 0), z: new V3(0, 0, 1) }, turnStep = new Q4();
+  /** Which way the model visibly faces, including its rotation animations. */
+  const facing = m => new Q4().multiplyQuaternions(m.root.quaternion, m.body.quaternion);
   function settle(dt) {
     const tau = state.smooth ** 2 * 0.6, k = tau < 0.002 ? 1 : 1 - Math.exp(-dt / tau);
-    for (const m of models) {
+    for (const m of [...models, ...lights]) {
       const r = m.root, g = m.goal;
       r.position.lerp(g.pos, k); r.quaternion.slerp(g.quat, k); r.scale.setScalar(r.scale.x + (g.scale - r.scale.x) * k);
       if (r.position.distanceToSquared(g.pos) < 1e-10) r.position.copy(g.pos);
       if (Math.abs(r.scale.x / g.scale - 1) < 1e-5) r.scale.setScalar(g.scale);
-      // A model that is being handled pauses its animation, so it stays exactly where the hand puts it.
-      const off = m.body.position.set(0, 0, 0), held = action?.model === m || latch?.model === m;
+      // Animations are relative to the model, so they keep playing while a hand moves or turns it.
+      const off = m.body.position.set(0, 0, 0), turn = m.body.quaternion.identity();
       for (const a of m.anims) {
-        if (!held) a.phase = (a.phase + dt * a.speed) % 1;
+        a.phase = (a.phase + dt * a.speed) % 1;
         const w = a.phase * Math.PI * 2;
-        off[a.axis] += a.axis === 'y' ? a.amp * (1 - Math.cos(w)) / 2 : a.amp * Math.sin(w); // up/down never dips below the resting place
+        if (a.turn) turn.multiply(turnStep.setFromAxisAngle(TURN[a.axis], a.amp * Math.PI / 180 * Math.sin(w))); // amp degrees to each side
+        else off[a.axis] += a.axis === 'y' ? a.amp * (1 - Math.cos(w)) / 2 : a.amp * Math.sin(w); // up/down never dips below the resting place
       }
       off.divideScalar(r.scale.x);
     }
   }
-  function changed() { uiDirty = true; renderList(); }
+  function changed() { uiDirty = shadowsStale = true; renderList(); }
 
   /** Each model owns its materials, so its brightness can differ from its duplicates'. */
   function ownMaterials(content, look) {
@@ -441,11 +419,11 @@ async function runViewer() {
         }
         // The sliders act in the shader because roughness maps can only be multiplied down from outside, never made rougher.
         m.onBeforeCompile = sh => {
-          sh.uniforms.uRough = look.rough; sh.uniforms.uSpec = look.spec;
-          sh.fragmentShader = 'uniform float uRough;\nuniform float uSpec;\n' + sh.fragmentShader
+          sh.uniforms.uRough = look.rough; sh.uniforms.uSpec = look.spec; sh.uniforms.uBright = look.bright; sh.uniforms.uAmbient = ambient;
+          sh.fragmentShader = 'uniform float uRough;\nuniform float uSpec;\nuniform float uBright;\nuniform vec3 uAmbient;\n' + sh.fragmentShader
             .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = uRough < 0.5 ? roughnessFactor * uRough * 2.0 : mix(roughnessFactor, 1.0, uRough * 2.0 - 1.0);')
             .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= min(1.0, uSpec) * min(1.0, 2.0 - uRough * 2.0);') // else dulled metals would turn dark
-            .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular *= uSpec;\nreflectedLight.indirectSpecular *= uSpec;');
+            .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= uBright;\nreflectedLight.directSpecular *= uSpec * uBright;\nreflectedLight.indirectDiffuse *= uAmbient;\nreflectedLight.indirectSpecular *= uSpec * uAmbient;\n#ifdef USE_CLEARCOAT\nclearcoatSpecularDirect *= uBright;\nclearcoatSpecularIndirect *= uAmbient;\n#endif');
         };
         m.customProgramCacheKey = () => 'vrglb-look';
       } else m.toneMapped = false; // unlit colors are shown exactly as authored
@@ -458,10 +436,11 @@ async function runViewer() {
   }
   function applyBrightness(m) {
     const rough = m.look.rough.value, spec = m.look.spec.value;
+    m.look.bright.value = m.brightness; // for added lights; the surroundings are scaled by envMapIntensity
     for (const { mat, color, emissive, coat } of m.mats) {
       if (coat > 0) mat.clearcoat = Math.max(1e-4, coat * Math.min(1, spec, 2 - 2 * rough));
       if (mat.isMeshStandardMaterial) { mat.envMapIntensity = state.env * m.brightness; mat.emissiveIntensity = emissive * m.brightness; }
-      else if (color) mat.color.copy(color).multiplyScalar(state.env * m.brightness);
+      else if (color) mat.color.copy(color).multiplyScalar(state.env * m.brightness).multiply(ambient.value);
     }
   }
 
@@ -477,9 +456,11 @@ async function runViewer() {
     holder.add(content); body.add(holder); root.add(body); scene.add(root);
     const half = size.multiplyScalar(0.5);
     for (const k of 'xyz') half[k] = Math.max(half[k], longest * 0.002);
-    const look = { rough: { value: 1 }, spec: { value: 0 } }; // arrives fully matte; 0.5 and 1 would show it as authored
-    const m = { name, root, body, holder, content, half, longest, brightness: 1, look, mats: ownMaterials(content, look), shared, placedInXR: false, anims: [], goal: { pos: new V3(), quat: new Q4(), scale: 1 },
+    const look = { rough: { value: 1 }, spec: { value: 0 }, bright: { value: 1 } }; // arrives fully matte; 0.5 and 1 would show it as authored
+    const m = { name, root, body, holder, content, half, longest, brightness: 1, poly: null, look, mats: ownMaterials(content, look), shared, placedInXR: false, anims: [], goal: { pos: new V3(), quat: new Q4(), scale: 1 },
       fit: longest > FIT || longest < 0.1 ? FIT / longest : 1 };
+    // See-through parts let light pass, since a shadow could only be solid.
+    content.traverse(o => { if (o.isMesh) { o.receiveShadow = true; o.castShadow = [o.material].flat().some(a => !(a.transparent && a.opacity < 1)); } });
     applyBrightness(m);
     models.push(m);
     return m;
@@ -513,8 +494,8 @@ async function runViewer() {
     root.position.copy(m.root.position); root.quaternion.copy(m.root.quaternion); root.scale.copy(m.root.scale);
     const right = new V3(1, 0, 0).applyQuaternion(head.quat).setY(0).normalize();
     root.position.addScaledVector(right, Math.min(worldRadius(m) * 2, 2) + 0.1);
-    const look = { rough: { ...m.look.rough }, spec: { ...m.look.spec } };
-    const d = { ...m, root, body, holder, lines: null, content: copy, half: m.half.clone(), look, mats: ownMaterials(copy, look), anims: m.anims.map(a => ({ ...a })), goal: { pos: new V3(), quat: new Q4(), scale: 1 }, name: m.name.replace(/ \(\d+\)$/, '') };
+    const look = { rough: { ...m.look.rough }, spec: { ...m.look.spec }, bright: { ...m.look.bright } };
+    const d = { ...m, cast: null, root, body, holder, lines: null, content: copy, half: m.half.clone(), look, mats: ownMaterials(copy, look), anims: m.anims.map(a => ({ ...a })), goal: { pos: new V3(), quat: new Q4(), scale: 1 }, name: m.name.replace(/ \(\d+\)$/, '') };
     let n = 2; while (models.some(o => o.name === `${d.name} (${n})`)) n++;
     d.name += ` (${n})`;
     hold(d); applyBrightness(d); models.push(d); select(d); changed();
@@ -526,7 +507,7 @@ async function runViewer() {
     if (m.lines) { scene.remove(m.lines); m.lines.dispose(); }
     for (const { mat } of m.mats) mat.dispose();
     if (--m.shared.refs === 0) {
-      m.content.traverse(o => { o.geometry?.dispose(); o.skeleton?.dispose(); });
+      m.content.traverse(o => { o.skeleton?.dispose(); if (o.geometry) { const full = fullOf(o.geometry); full.dispose(); levelsOf(full).forEach(g => g.dispose()); } });
       const tex = new Set();
       for (const { mat } of m.mats) for (const v of Object.values(mat)) if (v?.isTexture && v !== envMap) tex.add(v);
       for (const t of tex) { t.source?.data?.close?.(); t.dispose(); }
@@ -536,13 +517,13 @@ async function runViewer() {
   }
   function dropToFloor(m) {
     // Measured where the model is heading, at rest, whatever smoothing or animation is doing right now.
-    const r = m.root, was = [r.position.clone(), r.quaternion.clone(), r.scale.x, m.body.position.clone()];
-    r.position.copy(m.goal.pos); r.quaternion.copy(m.goal.quat); r.scale.setScalar(m.goal.scale); m.body.position.set(0, 0, 0); r.updateMatrixWorld(true);
+    const r = m.root, was = [r.position.clone(), r.quaternion.clone(), r.scale.x, m.body.position.clone(), m.body.quaternion.clone()];
+    r.position.copy(m.goal.pos); r.quaternion.copy(m.goal.quat); r.scale.setScalar(m.goal.scale); m.body.position.set(0, 0, 0); m.body.quaternion.identity(); r.updateMatrixWorld(true);
     let verts = 0; m.content.traverse(o => { verts += o.geometry?.attributes.position?.count ?? 0; });
     const box = new THREE.Box3();
     if (verts < 500000) box.setFromObject(m.root, true); else for (const c of cornersOf(m)) box.expandByPoint(c);
     m.goal.pos.y -= box.min.y;
-    r.position.copy(was[0]); r.quaternion.copy(was[1]); r.scale.setScalar(was[2]); m.body.position.copy(was[3]); r.updateMatrixWorld(true);
+    r.position.copy(was[0]); r.quaternion.copy(was[1]); r.scale.setScalar(was[2]); m.body.position.copy(was[3]); m.body.quaternion.copy(was[4]); r.updateMatrixWorld(true);
   }
   /** Levels the model by the smallest turn that puts one of its sides flat on the floor, keeping the way it faces. */
   function alignToFloor(m) {
@@ -555,12 +536,14 @@ async function runViewer() {
   const cornersOf = m => [0, 1, 2, 3, 4, 5, 6, 7].map(i => new V3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1).multiply(m.half).applyMatrix4(m.body.matrixWorld));
 
   /* ------------------------------------------------- polycount reduction */
-  // In VR, heavy models are drawn with fewer triangles. Only the list of triangles is swapped: vertices, skins, animation data
-  // and textures stay shared with the original, so switching is instant and full detail is always one click away.
+  // In VR, heavy models are drawn with fewer triangles. Each level is a second geometry that shares the original's vertices, skins
+  // and morphs and only has its own list of triangles, so switching is instant and duplicates can use different levels.
   const POLY_MIN = 100000; // models are never reduced below this many triangles
-  const lods = new WeakMap(); // geometry -> { full, levels: share kept -> { index, groups } }
+  const lods = new WeakMap(); // full geometry -> share kept -> geometry
+  const fulls = new WeakMap(); // reduced geometry -> the full one
   let polyQueue = Promise.resolve(), polyBusy = 0;
-  const lodOf = g => { if (!lods.has(g)) lods.set(g, { full: { index: g.index, groups: g.groups }, levels: new Map() }); return lods.get(g); };
+  const fullOf = g => fulls.get(g) ?? g, levelsOf = full => { if (!lods.has(full)) lods.set(full, new Map()); return lods.get(full); };
+  const polyOf = m => m.poly ?? state.poly;
   const meshesOf = content => { const out = []; content.traverse(o => { if (o.isMesh && o.geometry.attributes.position) out.push(o); }); return out; };
 
   /** Runs in a worker, so neither the page nor VR freezes. */
@@ -611,23 +594,26 @@ async function runViewer() {
   function reducePoly({ content, shared }, share) {
     const jobs = shared.poly ??= new Map();
     if (jobs.has(share)) return jobs.get(share);
-    const meshes = meshesOf(content), geos = [...new Set(meshes.map(o => o.geometry))];
-    const countOf = g => (lodOf(g).full.index ?? g.attributes.position).count;
-    const total = meshes.reduce((n, o) => n + countOf(o.geometry) / 3 * (o.isInstancedMesh ? o.count : 1), 0), keep = Math.max(share, POLY_MIN / total);
-    if (keep >= 1) { for (const g of geos) lodOf(g).levels.set(share, lodOf(g).full); const r = Promise.resolve(); jobs.set(share, r); return r; }
+    const meshes = meshesOf(content), geos = [...new Set(meshes.map(o => fullOf(o.geometry)))];
+    const countOf = g => (g.index ?? g.attributes.position).count;
+    const total = meshes.reduce((n, o) => n + countOf(fullOf(o.geometry)) / 3 * (o.isInstancedMesh ? o.count : 1), 0), keep = Math.max(share, POLY_MIN / total);
+    if (keep >= 1) { for (const g of geos) levelsOf(g).set(share, g); const r = Promise.resolve(); jobs.set(share, r); return r; }
     const work = () => new Promise((resolve, reject) => {
       const parts = geos.map(g => {
-        const { full } = lodOf(g), count = countOf(g), attrs = [['position', 0], ['normal', 0.5], ['uv', 1], ['color', 0.5]].filter(([k]) => g.attributes[k]).map(([k, weight]) => {
+        const count = countOf(g), attrs = [['position', 0], ['normal', 0.5], ['uv', 1], ['color', 0.5]].filter(([k]) => g.attributes[k]).map(([k, weight]) => {
           const a = g.attributes[k]; return { array: a.array, stride: a.data?.stride ?? a.itemSize, offset: a.offset ?? 0, size: a.itemSize, count: a.count, normalized: a.normalized, weight };
         });
-        return { attrs, index: full.index?.array, ranges: full.groups.length ? full.groups.map(r => ({ start: r.start, count: Math.min(r.count, count - r.start) })) : [{ start: 0, count }] };
+        return { attrs, index: g.index?.array, ranges: g.groups.length ? g.groups.map(r => ({ start: r.start, count: Math.min(r.count, count - r.start) })) : [{ start: 0, count }] };
       });
       const url = URL.createObjectURL(new Blob([`(${polyWorker})()`], { type: 'text/javascript' })), worker = new Worker(url, { type: 'module' });
       const end = f => v => { worker.terminate(); URL.revokeObjectURL(url); f(v); }; // ending the worker gives its memory back
       worker.onmessage = end(({ data }) => {
         data.forEach((d, i) => {
-          const l = lodOf(geos[i]);
-          l.levels.set(share, { index: new THREE.BufferAttribute(d.index, 1), groups: l.full.groups.map((r, k) => ({ ...r, ...d.ranges[k] })) });
+          const full = geos[i], g = new THREE.BufferGeometry();
+          if (!full.boundingSphere) full.computeBoundingSphere();
+          Object.assign(g, { attributes: full.attributes, morphAttributes: full.morphAttributes, morphTargetsRelative: full.morphTargetsRelative, boundingBox: full.boundingBox, boundingSphere: full.boundingSphere,
+            index: new THREE.BufferAttribute(d.index, 1), groups: full.groups.map((r, k) => ({ ...r, ...d.ranges[k] })) });
+          fulls.set(g, full); levelsOf(full).set(share, g);
         });
         resolve();
       });
@@ -640,10 +626,84 @@ async function runViewer() {
   }
   /** Shows each model at the chosen level. Until a level is ready, the model stays as it is. */
   function updatePoly() {
-    const show = m => { for (const { geometry: g } of meshesOf(m.content)) { const l = lodOf(g), use = presenting && state.poly ? l.levels.get(state.poly) : l.full; if (use) { g.index = use.index; g.groups = use.groups; } } };
+    const show = m => { for (const o of meshesOf(m.content)) { const full = fullOf(o.geometry), use = presenting && polyOf(m) ? levelsOf(full).get(polyOf(m)) : full; if (use && use !== o.geometry) { o.geometry = use; shadowsStale = true; } } };
     for (const m of models) {
       show(m);
-      if (state.poly && (presenting || mode)) reducePoly(m, state.poly).then(() => { if (models.includes(m)) show(m); }); // on a headset this starts before VR does
+      if (polyOf(m) && (presenting || mode)) reducePoly(m, polyOf(m)).then(() => { if (models.includes(m)) show(m); }); // on a headset this starts before VR does
+    }
+  }
+
+  /* --------------------------------------------------------------- lights */
+  // A light has the same parts as a model (root, body, goal, half), so pointing, grabbing and smoothing treat both alike.
+  const lights = [], BULB = 0.04, MAX_SHADOWS = 4; // each shadow takes one of the 16 textures that a material may use
+  const SHADOWS = [['off', 'Off'], ['low', 'Low'], ['med', 'Med'], ['high', 'High']], SHADOW_SIZE = { low: 256, med: 512, high: 1024 };
+  const bulbGeo = new THREE.SphereGeometry(BULB, 24, 16), beamGeo = new THREE.ConeGeometry(1, 1, 32, 1, true).translate(0, -0.5, 0).rotateX(Math.PI / 2); // tip at the light, opening forward
+  const turns = m => !m.isLight || m.type === 'spot'; // a point light looks the same from every side
+  const tint = (color, { hue, sat }) => color.setHSL(hue, 1, 1 - sat / 2, THREE.SRGBColorSpace), cssTint = ({ hue, sat }) => `hsl(${hue * 360} 100% ${100 - sat * 50}%)`;
+  const menuLight = () => state.light ?? (lights.includes(state.lastLight) ? state.lastLight : null);
+  const visibleLights = () => state.bulbs ? lights.filter(l => l.root.visible) : []; // a sphere that isn't shown can't be pointed at
+  const shadowCount = () => lights.filter(l => l.shadow).length;
+
+  function freeShadow(l) { const s = l.light.shadow; s.map?.depthTexture?.dispose(); s.map?.dispose(); s.map = null; }
+  function applyLight(l) {
+    const spot = l.type === 'spot';
+    if (!l.light || !!l.light.isSpotLight !== spot) {
+      if (l.light) { freeShadow(l); l.body.remove(l.light); l.light.dispose(); }
+      const s = (l.light = spot ? new THREE.SpotLight() : new THREE.PointLight()).shadow;
+      l.body.add(l.light); if (spot) { l.light.position.set(0, 0, 0); l.light.target = l.aim; }
+      s.autoUpdate = false; s.camera.near = 0.03; s.camera.far = 30; s.camera.updateProjectionMatrix(); s.bias = -0.0001; s.normalBias = 0.004;
+    }
+    const { light, bulb, beam } = l, cast = l.shadow && state.shadows !== 'off', size = SHADOW_SIZE[state.shadows] * (spot ? 2 : 1); // one picture instead of six, so it can be finer
+    tint(light.color, l); bulb.material.color.copy(light.color); beam.material.color.copy(light.color);
+    light.intensity = 3 * l.brightness; // about as bright as the surroundings, one meter away
+    if (spot) { light.angle = l.angle / 2 * Math.PI / 180; light.penumbra = l.soft; light.distance = l.range; light.shadow.camera.far = l.range || 30; light.shadow.camera.updateProjectionMatrix(); beam.scale.set(Math.sin(light.angle), Math.sin(light.angle), Math.cos(light.angle)).multiplyScalar(BULB * 4); }
+    light.visible = state.lights; bulb.visible = state.bulbs; beam.visible = state.bulbs && spot;
+    if (!cast || light.shadow.mapSize.x !== size) freeShadow(l);
+    if (cast) light.shadow.mapSize.set(size, size);
+    light.castShadow = cast; light.shadow.needsUpdate = true;
+  }
+  function addLight(from) {
+    const root = new THREE.Group(), body = new THREE.Group(), aim = new THREE.Object3D(), bulb = new THREE.Mesh(bulbGeo, new THREE.MeshBasicMaterial({ toneMapped: false })),
+      beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
+    aim.position.z = -1; body.add(aim, bulb, beam); root.add(body); scene.add(root);
+    let n = 1; while (lights.some(l => l.name === `Light ${n}`)) n++;
+    const l = { isLight: true, name: `Light ${n}`, root, body, light: null, aim, bulb, beam, type: from?.type ?? 'point', angle: from?.angle ?? 60, soft: from?.soft ?? 0.4, range: from?.range ?? 0, half: new V3().setScalar(BULB * 1.15), longest: BULB * 2, anims: [], goal: { pos: new V3(), quat: new Q4(), scale: 1 },
+      brightness: from?.brightness ?? 1, hue: from?.hue ?? 0.08, sat: from?.sat ?? 0.75, shadow: !!from?.shadow && shadowCount() < MAX_SHADOWS };
+    lights.push(l); placeLight(l, from); applyLight(l); select(l);
+  }
+  /** In front of the viewer and a little to the right, so an open menu doesn't cover it, and aimed at the current model. A duplicate goes beside its original. */
+  function placeLight(l, from) {
+    const fwd = new V3(0, 0, -1).applyQuaternion(head.quat).setY(0); if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1); fwd.normalize();
+    const right = new V3(-fwd.z, 0, fwd.x), p = l.root.position;
+    if (from) p.copy(from.root.position).addScaledVector(right, 0.2); else p.copy(head.pos).addScaledVector(fwd, 0.9).addScaledVector(right, 0.5);
+    while (lights.some(o => o !== l && o.root.position.distanceTo(p) < 0.12)) p.y += 0.15;
+    if (from) l.root.quaternion.copy(from.root.quaternion); else aimLight(l);
+    hold(l);
+  }
+  /** Points a light at the current model, or else the way the viewer is facing. */
+  function aimLight(l) {
+    const m = menuModel(), p = l.root.position, at = m?.root.visible ? m.root.position : p.clone().add(new V3(0, 0, -1).applyQuaternion(head.quat));
+    l.root.quaternion.setFromRotationMatrix(new M4().lookAt(p, at, new V3(0, 1, 0))); l.goal.quat.copy(l.root.quaternion);
+  }
+  function removeLight(l) {
+    if (action?.model === l) action = null; if (latch?.model === l) latch = null;
+    lights.splice(lights.indexOf(l), 1); scene.remove(l.root); freeShadow(l); l.light.dispose(); l.bulb.material.dispose(); l.beam.material.dispose();
+    if (l.lines) { scene.remove(l.lines); l.lines.dispose(); }
+    if (state.light === l) state.light = null;
+    uiDirty = true;
+  }
+  /** Shadows are only redrawn when a model or their light has moved, because each one draws the models again, up to six times for a point light. */
+  let shadowsStale = true;
+  function updateShadows() {
+    if (!lights.some(l => l.light.castShadow)) return;
+    let moved = shadowsStale; shadowsStale = false;
+    for (const m of models) {
+      const c = m.cast ??= { at: new M4(), shown: null };
+      if (c.shown !== m.root.visible || !c.at.equals(m.body.matrixWorld)) { c.shown = m.root.visible; c.at.copy(m.body.matrixWorld); moved = true; }
+    }
+    for (const l of lights) {
+      const at = l.castAt ??= new M4().makeScale(0, 0, 0), now = l.body.matrixWorld;
+      if (moved || !at.equals(now)) { at.copy(now); l.light.shadow.needsUpdate = true; }
     }
   }
 
@@ -761,7 +821,7 @@ async function runViewer() {
         const content = /\.obj$/i.test(name) ? await loadOBJ(f, res, files) : await loadGLTF(f, res);
         content.traverse(o => { for (const m of [o.material].flat()) for (const v of Object.values(m ?? {})) if (v?.isTexture) v.anisotropy = 4; });
         const shared = { refs: 1 };
-        if (presenting && state.poly) { toast(`Preparing ${name}…`, 60000); await reducePoly({ content, shared }, state.poly); } // so VR never has to draw it in full first
+        if (presenting && state.poly) { toast(`Reducing the polycount of ${name}…`, 60000); await reducePoly({ content, shared }, state.poly); } // so VR never has to draw it in full first
         const m = addModel(name, content, shared); updatePoly();
         placeInFront(m); select(m); ok.push(name);
         if (res.missing.size) errors.push(`${name} is missing ${[...res.missing].slice(0, 4).join(', ')}${res.missing.size > 4 ? ` and ${res.missing.size - 4} more` : ''}. Send those files together with it.`);
@@ -818,51 +878,46 @@ async function runViewer() {
   $('pick').onclick = () => $('file').click();
   $('file').onchange = () => { const f = filesFromInput($('file')); $('file').value = ''; if (f.length) loadFiles(f); };
   onDropFiles(loadFiles);
-  $('codeForm').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(); if (/^[A-Z0-9]{6}$/.test(c)) location.hash = c + ($('vpnV').checked ? '-VPN' : ''); else toast('Enter the 6-character code shown on the headset.'); };
+  $('codeForm').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(); if (/^[A-Z0-9]{6}$/.test(c)) location.hash = c; else toast('Enter the 6-character code shown on the headset.'); };
 
   /* -------------------------------------------------------- wifi receiving */
   const pageBase = location.href.replace(/[?#].*$/, '').replace(/index\.html$/, '');
   let code, peer, uploadLink = '';
   function setCode(c) {
-    code = c; showVpn();
+    code = c; uploadLink = pageBase + '#' + code; $('link').textContent = uploadLink; uiDirty = true;
     try { localStorage.setItem('vrglb-code', c); } catch {}
-  }
-  function showVpn() {
-    const on = $('vpnV').checked;
-    uploadLink = pageBase + '#' + code + (on ? '-VPN' : ''); $('link').textContent = uploadLink; $('vpnVHelp').hidden = !on; uiDirty = true;
   }
   function randomCode() {
     const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no look-alike characters
     let s = ''; while (s.length < 6) { const b = crypto.getRandomValues(new Uint8Array(1))[0]; if (b < 248) s += abc[b % 31]; }
     return s;
   }
-  let saved; try { saved = localStorage.getItem('vrglb-code'); $('vpnV').checked = localStorage.getItem('vrglb-vpn') === '1'; } catch {}
+  let saved; try { saved = localStorage.getItem('vrglb-code'); } catch {}
   setCode(/^[A-Z0-9]{6}$/.test(saved ?? '') ? saved : randomCode());
-  $('vpnV').onchange = () => { try { localStorage.setItem('vrglb-vpn', $('vpnV').checked ? '1' : ''); } catch {} showVpn(); };
-  vpnHelp($('vpnVHelp'), '<b>Do this here and on your PC or phone</b>, even if only one of them uses the VPN. The address above now shows these steps there too.', () => {}); // the next connection picks it up by itself
   $('newCode').onclick = () => { setCode(randomCode()); peer?.destroy(); };
 
   (async function receiveLoop() {
-    let taken = 0;
+    const net = t => showStatus($('netStatus'), t);
+    let taken = 0; net('Connecting…');
     for (;;) {
-      const net = t => { $('netStatus').textContent = t; };
       try {
         const Peer = await loadPeer(), mine = code;
         await new Promise((_, reject) => {
           peer = new Peer(PEER_PREFIX + mine, PEER_OPTS);
           let retry;
-          peer.on('open', () => { taken = 0; net('Ready to receive'); });
+          const late = setTimeout(() => reject(new Error('late')), STEP_LIMIT);
+          peer.on('open', () => { clearTimeout(late); taken = 0; net('Ready to receive'); });
           peer.on('connection', receive);
           peer.on('disconnected', () => { if (peer.destroyed) return; net('Reconnecting…'); clearTimeout(retry); retry = setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 3000); });
           peer.on('close', () => reject(new Error('closed')));
           peer.on('error', e => { if (e.type === 'unavailable-id') { taken++; reject(e); } else if (['browser-incompatible', 'invalid-id', 'ssl-unavailable'].includes(e.type)) reject(e); });
         });
       } catch (e) {
+        try { peer?.destroy(); } catch {} // before the message below, because closing reports a message of its own
         // After a reload the old connection can hold the code for a few seconds, so retry before changing it.
         if (taken > 4) { taken = 0; setCode(randomCode()); }
-        if (e.message !== 'closed') net('Connecting…');
+        if (e.message !== 'closed') net(taken ? 'Connecting…' : 'Could not reach the connection service. Retrying…');
       }
-      try { peer?.destroy(); } catch {}
       await sleep(taken ? 2500 : 800);
     }
   })();
@@ -914,9 +969,10 @@ async function runViewer() {
   }
 
   /* ----------------------------------------------------------------- menu */
-  const MENU_IDLE = 5000, ROWS = 13, ANIM_ROWS = 3, SIDE = 400;
-  const ANIMS = { y: 'Up/down', z: 'Forward/back', x: 'Left/right' };
-  const menu = Object.assign(makePanel(1240, 1240, 0.56), { open: false, used: 0, hover: null, tab: 'models', scroll: 0, animScroll: 0, confirm: null, widgets: [] });
+  const MENU_IDLE = 5000, ROWS = 13, LIGHT_ROWS = 12, ANIM_ROWS = 2, SIDE = 400;
+  const ANIMS = [['y', 'Up/down'], ['z', 'Forward/back'], ['x', 'Left/right'], ['x', 'Rotate X', true], ['y', 'Rotate Y', true], ['z', 'Rotate Z', true]];
+  const POLY = [[0, 'Off'], [0.5, '50%'], [0.25, '25%'], [0.1, '10%']];
+  const menu = Object.assign(makePanel(1240, 1240, 0.56), { open: false, used: 0, hover: null, tab: 'models', scroll: 0, lightScroll: 0, animScroll: 0, confirm: null, widgets: [] });
   // Slider position 0..1 to brightness 0..4, with 100% exactly in the middle.
   const toLight = s => { const v = 4 * s * s; return Math.abs(v - 1) < 0.07 ? 1 : v; }, fromLight = v => Math.sqrt(v / 4);
   const percent = v => Math.round(v * 100) + '%';
@@ -925,44 +981,87 @@ async function runViewer() {
     const w = [], H = menu.h;
     const btn = (id, x, y, bw, bh, label, click, o = {}) => w.push({ id, x, y, w: bw, h: bh, label, click, ...o });
     const text = (x, y, label, o = {}) => w.push({ x, y, label, text: true, ...o });
-    const slider = (id, x, y, sw, label, shown, value, set) => {
+    const slider = (id, x, y, sw, label, shown, value, set, o = {}) => {
       text(x, y + 18, label, { size: 27, max: sw - 150 }); text(x + sw, y + 18, shown, { right: true, size: 27 });
-      w.push({ id, x, y: y + 34, w: sw, h: 50, slider: true, value, set });
+      w.push({ id, x, y: y + 34, w: sw, h: 50, slider: true, value, set, ...o });
     };
     const choice = (id, y, label, opts, cur, set) => {
       text(40, y + 34, label);
       opts.forEach(([v, l], i) => btn(id + v, 1200 - (opts.length - i) * 208 + 8, y, 200, 68, l, () => set(v), { on: cur === v }));
     };
+    const sidebar = (items, cur, key, y0, rows) => {
+      const most = Math.max(0, items.length - rows), at = menu[key] = clamp(menu[key], 0, most);
+      w.push({ panel: true, x: 14, y: 194, w: SIDE - 14, h: H - 208 });
+      items.slice(at, at + rows).forEach((o, i) => btn('row' + (at + i), 26, y0 + i * 71, SIDE - 38, 64, o.name, () => select(o), { left: true, on: o === cur, faded: !o.root.visible, swatch: o.isLight && cssTint(o) }));
+      if (most) {
+        btn('up', 26, H - 98, 175, 72, '▲', () => { menu[key]--; }, { off: at === 0 });
+        btn('down', 211, H - 98, 175, 72, '▼', () => { menu[key]++; }, { off: at >= most });
+      }
+    };
     w.push({ id: 'title', x: 14, y: 14, w: 1110, h: 76, drag: true, label: 'Menu' });
     btn('close', 1140, 14, 86, 76, '✕', closeMenu);
-    btn('tabmodels', 30, 106, 580, 72, 'Models', () => { menu.tab = 'models'; }, { on: menu.tab === 'models' });
-    btn('tabsettings', 630, 106, 580, 72, 'Settings', () => { menu.tab = 'settings'; }, { on: menu.tab === 'settings' });
+    [['models', 'Models'], ['lighting', 'Lighting'], ['settings', 'Settings']].forEach(([t, label], i) => btn('tab' + t, 30 + i * 400, 106, 380, 72, label, () => { menu.tab = t; menu.confirm = null; }, { on: menu.tab === t }));
 
     if (menu.tab === 'settings') {
-      slider('eLight', 40, 204, 1160, 'Environment brightness', percent(state.env), fromLight(state.env), s => { state.env = toLight(s); models.forEach(applyBrightness); });
-      slider('smooth', 40, 302, 1160, 'Movement smoothing', state.smooth ? percent(state.smooth) : 'Off', state.smooth, s => { state.smooth = s < 0.03 ? 0 : s; });
-      choice('pas', 410, 'Passthrough', [[false, 'Off'], [true, 'On']], state.passthrough, v => { state.passthrough = v; });
-      choice('box', 490, 'Bounding box', [['off', 'Off'], ['selected', 'Selected'], ['all', 'All']], state.boxes, v => { state.boxes = v; });
-      choice('han', 570, 'Handles', [[false, 'Off'], [true, 'On']], state.handles, v => { state.handles = v; });
-      choice('poly', 650, 'Polycount Reduction', [[0, 'Off'], [0.5, '50%'], [0.25, '25%'], [0.1, '10%']], state.poly, v => { state.poly = v; updatePoly(); });
-      text(40, 742, polyBusy ? 'Reducing… the model will switch over when it is ready.' : 'Draws models over 100,000 triangles with only this share of them, to run faster.', { dim: true, size: 27 });
-      choice('sharp', 778, 'Extra Sharpen', [[false, 'Off'], [true, 'On']], state.sharpen, v => { state.sharpen = v; });
-      choice('edge', 858, 'Lower sharpness at edges of view (faster)', [[false, 'Off'], [true, 'On']], state.edges, v => { state.edges = v; renderer.xr.setFoveation(v ? EDGE_SOFTNESS : 0); });
-      text(40, 988, 'Send models from your PC. Open this address there:', { dim: true });
-      text(40, 1038, uploadLink.replace(/^https?:\/\//, ''), { size: 34, max: 1160 });
+      slider('smooth', 40, 204, 1160, 'Movement smoothing', state.smooth ? percent(state.smooth) : 'Off', state.smooth, s => { state.smooth = s < 0.03 ? 0 : s; });
+      choice('pas', 312, 'Passthrough', [[false, 'Off'], [true, 'On']], state.passthrough, v => { state.passthrough = v; });
+      choice('box', 392, 'Bounding box', [['off', 'Off'], ['selected', 'Selected'], ['all', 'All']], state.boxes, v => { state.boxes = v; });
+      choice('han', 472, 'Handles', [[false, 'Off'], [true, 'On']], state.handles, v => { state.handles = v; });
+      choice('poly', 552, 'Polycount Reduction', POLY, state.poly, v => { state.poly = v; updatePoly(); });
+      text(40, 644, polyBusy ? 'Reducing… the model will switch over when it is ready.' : 'Draws models over 100,000 triangles with only this share. Each model can override it.', { dim: true, size: 27 });
+      slider('sharp', 40, 674, 1160, 'Extra Sharpen', state.sharpen ? percent(state.sharpen * 2) : 'Off', state.sharpen, s => { state.sharpen = s < 0.03 ? 0 : Math.abs(s - 0.5) < 0.03 ? 0.5 : s; });
+      choice('edge', 776, 'Lower sharpness at edges of view (faster)', [[false, 'Off'], [true, 'On']], state.edges, v => { state.edges = v; renderer.xr.setFoveation(v ? EDGE_SOFTNESS : 0); });
+      text(40, 900, 'Send models from your PC. Open this address there:', { dim: true });
+      text(40, 950, uploadLink.replace(/^https?:\/\//, ''), { size: 34, max: 1160 });
       btn('exit', 40, H - 120, 260, 84, 'Exit VR', () => renderer.xr.getSession()?.end());
       return w;
     }
 
-    const m = menuModel(), paged = models.length > ROWS;
-    menu.scroll = clamp(menu.scroll, 0, Math.max(0, models.length - ROWS));
-    if (!models.length) { text(40, 236, 'Nothing here yet. Send models from your PC with the address in the Settings tab.', { dim: true, max: 1160 }); return w; }
-    w.push({ panel: true, x: 14, y: 194, w: SIDE - 14, h: H - 208 });
-    models.slice(menu.scroll, menu.scroll + ROWS).forEach((o, i) => btn('row' + (menu.scroll + i), 26, 206 + i * 71, SIDE - 38, 64, o.name, () => select(o), { left: true, on: o === m, faded: !o.root.visible }));
-    if (paged) {
-      btn('up', 26, H - 98, 175, 72, '▲', () => { menu.scroll--; }, { off: menu.scroll === 0 });
-      btn('down', 211, H - 98, 175, 72, '▼', () => { menu.scroll++; }, { off: menu.scroll >= models.length - ROWS });
+    if (menu.tab === 'lighting') {
+      const X = SIDE + 26, W = 1210 - X, l = menuLight(), relight = () => lights.forEach(applyLight), tintAll = () => { tint(ambient.value, ambient); models.forEach(applyBrightness); };
+      sidebar(lights, l, 'lightScroll', 277, LIGHT_ROWS);
+      btn('addLight', 26, 206, SIDE - 38, 62, '+ Add light', () => addLight());
+      const pair = (id, y, label, opts, cur, set) => { text(X, y + 32, label, { size: 27 }); opts.forEach(([v, t], i) => btn(id + v, X + W - (opts.length - i) * 128 + 10, y, 118, 60, t, () => set(v), { on: cur === v, size: 26 })); };
+      const colour = (id, y, label, o, set) => {
+        const half = (W - 24) / 2;
+        slider(id + 'Hue', X, y, half, label, '', o.hue, s => { o.hue = s; if (!o.sat) o.sat = 0.5; set(); }, { track: [0, 60, 120, 180, 240, 300, 360].map(h => `hsl(${h} 100% 50%)`), knob: cssTint(o) });
+        slider(id + 'Sat', X + half + 24, y, half, 'Colour strength', percent(o.sat), o.sat, s => { o.sat = s < 0.03 ? 0 : s; set(); }, { track: ['#ffffff', cssTint({ hue: o.hue, sat: 1 })], knob: cssTint(o) });
+      };
+      slider('eLight', X, 196, W, 'Environment brightness (ambient light)', percent(state.env), fromLight(state.env), s => { state.env = toLight(s); models.forEach(applyBrightness); });
+      colour('a', 286, 'Ambient colour', ambient, tintAll);
+      const onOff = [[false, 'Off'], [true, 'On']];
+      pair('lon', 384, 'All lights', onOff, state.lights, v => { state.lights = v; relight(); });
+      pair('bul', 452, 'Show light spheres', onOff, state.bulbs, v => { state.bulbs = v; relight(); });
+      pair('sha', 520, 'Shadow quality', SHADOWS, state.shadows, v => { state.shadows = v; relight(); });
+      w.push({ panel: true, x: X - 10, y: 598, w: W + 20, h: 628 });
+      if (!l) { text(X + 8, 640, lights.length ? 'Choose a light on the left.' : 'Add a light to set its colour, brightness and shadows.', { dim: true, max: W - 16 }); return w; }
+      text(X + 8, 636, l.name, { bold: true, size: 34, max: W - 16 });
+      const act = (id, c, label, fn, o) => btn(id, X + c * (W + 10) / 4, 672, (W + 10) / 4 - 10, 64, label, fn, { size: 25, ...o }), sure = menu.confirm === l;
+      act('ldup', 0, 'Duplicate', () => addLight(l));
+      act('lhide', 1, l.root.visible ? 'Turn off' : 'Turn on', () => { l.root.visible = !l.root.visible; });
+      act('lreset', 2, 'Reset place', () => { l.root.visible = true; placeLight(l); });
+      act('del', 3, sure ? 'Delete it?' : 'Delete', () => { if (sure) { menu.confirm = null; removeLight(l); } else menu.confirm = l; }, { danger: sure });
+      pair('typ', 746, 'Type', [['point', 'Point'], ['spot', 'Spot']], l.type, v => { if (v === 'spot' && l.type !== v) aimLight(l); l.type = v; applyLight(l); });
+      const spot = l.type === 'spot', half = (W - 24) / 2;
+      // Range runs from 20 cm to 10 m, and its right end means no limit (0).
+      if (spot) slider('ran', X + half + 24, 814, half, 'Range', l.range ? (l.range < 1 ? Math.round(l.range * 100) + ' cm' : l.range.toFixed(1) + ' m') : 'No limit', l.range ? Math.log(l.range / 0.2) / Math.log(50) : 1, s => { l.range = s > 0.98 ? 0 : 0.2 * 50 ** s; applyLight(l); });
+      slider('lLight', X, 814, spot ? half : W, 'Brightness', percent(l.brightness), fromLight(l.brightness), s => { l.brightness = toLight(s); applyLight(l); });
+      colour('l', 908, 'Colour', l, () => applyLight(l));
+      pair('lsh', 1004, 'Shadows', onOff, l.shadow, v => {
+        if (v && !l.shadow && shadowCount() >= MAX_SHADOWS) return toast(`Up to ${MAX_SHADOWS} lights can cast shadows.`);
+        l.shadow = v; applyLight(l);
+      });
+      if (l.shadow && state.shadows === 'off') text(X + 8, 1082, 'Shadow quality is off, so no shadows are drawn.', { dim: true, size: 25, max: W - 16 });
+      if (spot) {
+        slider('ang', X, 1104, half, 'Cone angle', l.angle + '°', (l.angle - 10) / 140, s => { l.angle = Math.round(10 + 140 * s); applyLight(l); });
+        slider('sof', X + half + 24, 1104, half, 'Soft edge', percent(l.soft), l.soft, s => { l.soft = s; applyLight(l); });
+      }
+      return w;
     }
+
+    const m = menuModel();
+    if (!models.length) { text(40, 236, 'Nothing here yet. Send models from your PC with the address in the Settings tab.', { dim: true, max: 1160 }); return w; }
+    sidebar(models, m, 'scroll', 206, ROWS);
     const X = SIDE + 26, W = 1210 - X;
     if (!m) { text(X, 236, 'Choose a model on the left.', { dim: true }); return w; }
     text(X, 226, m.name, { bold: true, size: 34, max: W });
@@ -977,25 +1076,29 @@ async function runViewer() {
     act('floor', 2, 1, 'Drop to floor', () => dropToFloor(m));
 
     const { rough, spec } = m.look;
-    slider('mLight', X, 412, W, 'Brightness', percent(m.brightness), fromLight(m.brightness), s => { m.brightness = toLight(s); applyBrightness(m); });
-    slider('rough', X, 502, W, 'Roughness (right is less shiny)', rough.value === 0.5 ? 'Original' : (rough.value > 0.5 ? '+' : '−') + Math.round(Math.abs(rough.value - 0.5) * 200) + '%', rough.value, s => { rough.value = Math.abs(s - 0.5) < 0.03 ? 0.5 : s; applyBrightness(m); });
-    slider('spec', X, 592, W, 'Specular (reflections)', percent(spec.value), spec.value / 2, s => { spec.value = Math.abs(s - 0.5) < 0.03 ? 1 : s * 2; applyBrightness(m); });
+    slider('mLight', X, 402, W, 'Brightness', percent(m.brightness), fromLight(m.brightness), s => { m.brightness = toLight(s); applyBrightness(m); });
+    slider('rough', X, 490, W, 'Roughness (right is less shiny)', rough.value === 0.5 ? 'Original' : (rough.value > 0.5 ? '+' : '−') + Math.round(Math.abs(rough.value - 0.5) * 200) + '%', rough.value, s => { rough.value = Math.abs(s - 0.5) < 0.03 ? 0.5 : s; applyBrightness(m); });
+    slider('spec', X, 578, W, 'Specular (reflections)', percent(spec.value), spec.value / 2, s => { spec.value = Math.abs(s - 0.5) < 0.03 ? 1 : s * 2; applyBrightness(m); });
+
+    text(X, 706, polyBusy ? 'Reducing…' : 'Polycount', { size: 27 });
+    [[null, 'Global'], ...POLY].forEach(([v, l], i) => btn('mpoly' + v, X + 150 + i * (W - 140) / 5, 676, (W - 140) / 5 - 10, 60, l, () => { m.poly = v; updatePoly(); }, { on: m.poly === v, size: 25 }));
 
     const n = m.anims.length, most = Math.max(0, n - ANIM_ROWS);
     menu.animScroll = clamp(menu.animScroll, 0, most);
-    text(X, 722, 'Animations' + (n ? ` (${n})` : ''), { bold: true, size: 31 });
+    text(X, 776, 'Animations' + (n ? ` (${n})` : ''), { bold: true, size: 31 });
     if (most) {
-      btn('aup', X + W - 170, 692, 80, 58, '▲', () => { menu.animScroll--; }, { off: menu.animScroll === 0 });
-      btn('adown', X + W - 80, 692, 80, 58, '▼', () => { menu.animScroll++; }, { off: menu.animScroll >= most });
+      btn('aup', X + W - 170, 748, 80, 52, '▲', () => { menu.animScroll--; }, { off: menu.animScroll === 0 });
+      btn('adown', X + W - 80, 748, 80, 52, '▼', () => { menu.animScroll++; }, { off: menu.animScroll >= most });
     }
-    Object.entries(ANIMS).forEach(([axis, label], i) => btn('add' + axis, X + i * (W + 10) / 3, 760, (W + 10) / 3 - 10, 62, '+ ' + label, () => { m.anims.push({ axis, speed: 0.8, amp: 0.05, phase: 0 }); menu.animScroll = m.anims.length; }, { size: 27 }));
+    ANIMS.forEach(([axis, label, turn], i) => btn('add' + i, X + i % 3 * (W + 10) / 3, 810 + Math.floor(i / 3) * 64, (W + 10) / 3 - 10, 56, '+ ' + label, () => { m.anims.push({ axis, label, turn, speed: turn ? 0.3 : 0.8, amp: turn ? 10 : 0.05, phase: 0 }); menu.animScroll = m.anims.length; }, { size: 27 }));
     m.anims.slice(menu.animScroll, menu.animScroll + ANIM_ROWS).forEach((a, i) => {
-      const y = 836 + i * 131, k = menu.animScroll + i, half = (W - 44) / 2;
+      const y = 948 + i * 131, k = menu.animScroll + i, half = (W - 44) / 2;
       w.push({ panel: true, x: X, y, w: W, h: 123 });
-      text(X + 16, y + 24, ANIMS[a.axis], { size: 26, dim: true });
+      text(X + 16, y + 24, a.label, { size: 26, dim: true });
       btn('rm' + k, X + W - 126, y + 5, 120, 34, 'Remove', () => { m.anims.splice(m.anims.indexOf(a), 1); }, { size: 22 });
       slider('sp' + k, X + 14, y + 42, half, 'Speed', a.speed.toFixed(a.speed < 1 ? 2 : 1) + ' per s', Math.log(a.speed / 0.1) / Math.log(30), s => { a.speed = 0.1 * 30 ** s; });
-      slider('am' + k, X + 30 + half, y + 42, half, 'Distance', Math.round(a.amp * 100) + ' cm', Math.sqrt(a.amp), s => { a.amp = s * s; });
+      if (a.turn) slider('am' + k, X + 30 + half, y + 42, half, 'Range', `±${a.amp}°`, Math.sqrt(a.amp / 180), s => { a.amp = Math.round(180 * s * s); });
+      else slider('am' + k, X + 30 + half, y + 42, half, 'Distance', Math.round(a.amp * 100) + ' cm', Math.sqrt(a.amp), s => { a.amp = s * s; });
     });
     return w;
   }
@@ -1023,15 +1126,20 @@ async function runViewer() {
       if (b.slider) {
         const cy = b.y + b.h / 2, x0 = b.x + 18, len = b.w - 36, kx = x0 + len * b.value;
         ctx.fillStyle = '#313c50'; ctx.beginPath(); ctx.roundRect(x0, cy - 7, len, 14, 7); ctx.fill();
-        ctx.fillStyle = '#4da3ff'; ctx.beginPath(); ctx.roundRect(x0, cy - 7, Math.max(14, len * b.value), 14, 7); ctx.fill();
-        if (/Light|^rough|^spec/.test(b.id)) { ctx.fillStyle = '#6b7a93'; ctx.fillRect(x0 + len / 2 - 1.5, cy + 14, 3, 11); } // the middle is the original look
-        ctx.fillStyle = hot ? '#ffffff' : '#cfe4ff'; ctx.beginPath(); ctx.arc(kx, cy, hot ? 24 : 20, 0, 7); ctx.fill(); continue;
+        if (b.track) { const g = ctx.createLinearGradient(x0, 0, x0 + len, 0); b.track.forEach((c, i) => g.addColorStop(i / (b.track.length - 1), c)); ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x0, cy - 9, len, 18, 9); ctx.fill(); }
+        else { ctx.fillStyle = '#4da3ff'; ctx.beginPath(); ctx.roundRect(x0, cy - 7, Math.max(14, len * b.value), 14, 7); ctx.fill(); }
+        if (/Light|^rough|^spec|^sharp/.test(b.id)) { ctx.fillStyle = '#6b7a93'; ctx.fillRect(x0 + len / 2 - 1.5, cy + 14, 3, 11); } // the middle is the original look, or the normal strength
+        ctx.fillStyle = hot ? '#ffffff' : '#cfe4ff'; ctx.beginPath(); ctx.arc(kx, cy, hot ? 24 : 20, 0, 7); ctx.fill();
+        if (b.knob) { ctx.fillStyle = b.knob; ctx.beginPath(); ctx.arc(kx, cy, 15, 0, 7); ctx.fill(); ctx.strokeStyle = '#10151d'; ctx.lineWidth = 2; ctx.stroke(); }
+        continue;
       }
       ctx.fillStyle = b.danger ? (hot ? '#ff9a8d' : '#e8604f') : b.on ? (hot ? '#74b8ff' : '#4da3ff') : hot ? '#40506d' : '#283143';
       ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 14); ctx.fill();
       ctx.globalAlpha *= b.faded ? 0.55 : 1;
       ctx.fillStyle = b.on || b.danger ? '#06101d' : '#e8edf5'; ctx.font = `${b.size ?? 30}px system-ui, sans-serif`; ctx.textAlign = b.left ? 'left' : 'center';
-      ctx.fillText(clip(ctx, b.label, b.w - (b.left ? 32 : 14)), b.left ? b.x + 18 : b.x + b.w / 2, b.y + b.h / 2 + 2);
+      const gap = b.swatch ? 42 : 0;
+      if (b.swatch) { const was = ctx.fillStyle; ctx.fillStyle = b.swatch; ctx.beginPath(); ctx.arc(b.x + 34, b.y + b.h / 2, 15, 0, 7); ctx.fill(); ctx.strokeStyle = '#10151d'; ctx.lineWidth = 2; ctx.stroke(); ctx.fillStyle = was; }
+      ctx.fillText(clip(ctx, b.label, b.w - gap - (b.left ? 32 : 14)), b.left ? b.x + 18 + gap : b.x + b.w / 2, b.y + b.h / 2 + 2);
     }
     ctx.globalAlpha = 1; menu.tex.needsUpdate = true;
   }
@@ -1069,11 +1177,11 @@ async function runViewer() {
       a = Math.max(a, Math.min(t1, t2)); b = Math.min(b, Math.max(t1, t2));
     }
     if (b < Math.max(a, 0)) return null;
-    return { model: m, t: a > 0 ? a : b, inside: a <= 0 };
+    return { model: m, t: a > 0 ? a : b, inside: a <= 0, out: b };
   }
   function pickModels(hand) {
     const out = [];
-    for (const m of visibleModels()) {
+    for (const m of [...visibleModels(), ...visibleLights()]) {
       let h = hitBox(m, hand);
       if (!h) { // aim assist: about 2 degrees
         const near = Math.max(0, m.root.position.distanceTo(hand.pos));
@@ -1082,7 +1190,11 @@ async function runViewer() {
       }
       if (h) out.push(h);
     }
-    return out.sort((p, q) => (p.assist ? 1 : 0) - (q.assist ? 1 : 0) || p.t - q.t);
+    out.sort((p, q) => (p.assist ? 1 : 0) - (q.assist ? 1 : 0) || p.t - q.t);
+    // A light inside a model's box would never be the nearest hit, so it goes first unless it is behind the whole box.
+    const i = out.findIndex(h => h.model.isLight && !h.assist);
+    if (i > 0 && out.slice(0, i).every(h => out[i].t < h.out)) out.unshift(...out.splice(i, 1));
+    return out;
   }
 
   /* --------------------------------------------- bounding boxes and handles */
@@ -1094,14 +1206,14 @@ async function runViewer() {
   const tmpM = new M4(), tmpP = new V3(), tmpQ = new Q4(), tmpS = new V3();
 
   function updateBox(m) {
-    const show = m.root.visible && (state.boxes === 'all' || (state.boxes === 'selected' && m === state.selected));
+    const picked = m === state.selected || m === state.light, show = m.root.visible && (!m.isLight || state.bulbs) && (state.boxes === 'all' || (state.boxes === 'selected' && picked));
     if (!show) { if (m.lines) m.lines.visible = false; return; }
     if (!m.lines) { m.lines = new THREE.InstancedMesh(lineGeo, lineMat, 12); m.lines.frustumCulled = false; m.lines.setColorAt(0, new Color()); scene.add(m.lines); }
     m.lines.visible = true;
-    const c = new Color(m === state.selected ? 0x4da3ff : 0x8b99ad);
+    const c = new Color(picked ? 0x4da3ff : 0x8b99ad), face = facing(m);
     EDGES.forEach((e, i) => {
       tmpP.copy(e.dir).multiply(m.half).applyMatrix4(m.body.matrixWorld);
-      tmpQ.copy(m.root.quaternion).multiply(axisQuat[e.a]);
+      tmpQ.copy(face).multiply(axisQuat[e.a]);
       const th = Math.max(0.2, viewPos.distanceTo(tmpP)) * 0.0011;
       tmpS.set(th, 2 * m.half[AXES[e.a]] * m.root.scale.x, th);
       m.lines.setMatrixAt(i, tmpM.compose(tmpP, tmpQ, tmpS)); m.lines.setColorAt(i, c);
@@ -1125,15 +1237,15 @@ async function runViewer() {
     if (!handleGroup.visible) return;
     m.root.updateMatrixWorld(true);
     const s = m.root.scale.x, limit = Math.max(m.half.x, m.half.y, m.half.z) * s * 0.24;
-    const inside = hitBox(m, { pos: viewPos, dir: up })?.inside;
+    const inside = hitBox(m, { pos: viewPos, dir: up })?.inside, face = facing(m);
     for (const h of handles) {
       tmpP.copy(h.dir).multiply(m.half).applyMatrix4(m.body.matrixWorld);
       const size = Math.min(limit, Math.max(0.25, viewPos.distanceTo(tmpP)) * 0.026);
       h.size = size; h.mesh.visible = true; h.mesh.position.copy(tmpP);
-      if (h.type === 'scale') { h.mesh.quaternion.copy(m.root.quaternion); h.mesh.scale.setScalar(size); }
-      else if (h.type === 'rotate') { h.mesh.quaternion.copy(m.root.quaternion).multiply(axisQuat[h.a]); h.mesh.scale.set(size, Math.min(size * 2.6, m.half[AXES[h.a]] * s * 0.7), size); }
+      if (h.type === 'scale') { h.mesh.quaternion.copy(face); h.mesh.scale.setScalar(size); }
+      else if (h.type === 'rotate') { h.mesh.quaternion.copy(face).multiply(axisQuat[h.a]); h.mesh.scale.set(size, Math.min(size * 2.6, m.half[AXES[h.a]] * s * 0.7), size); }
       else {
-        const n = h.dir.clone().applyQuaternion(m.root.quaternion);
+        const n = h.dir.clone().applyQuaternion(face);
         h.mesh.quaternion.setFromUnitVectors(up, n); h.mesh.position.addScaledVector(n, size * 0.9); h.mesh.scale.setScalar(size);
         h.mesh.visible = inside || viewPos.clone().sub(tmpP).dot(n) > 0;
       }
@@ -1159,7 +1271,7 @@ async function runViewer() {
 
   function startGrab(m, hand, dist) {
     hold(m);
-    action = { type: 'grab', model: m, dist: Math.max(0.02, dist), pos: m.root.position.clone().sub(hand.pos).applyQuaternion(hand.quat.clone().invert()), quat: hand.quat.clone().invert().multiply(m.root.quaternion) };
+    action = { type: 'grab', model: m, dist: Math.max(0.02, dist), at: new V3(0, 0, -Math.max(0.02, dist)), level: null, pos: m.root.position.clone().sub(hand.pos).applyQuaternion(hand.quat.clone().invert()), quat: hand.quat.clone().invert().multiply(m.root.quaternion) };
   }
   function startRotate(m, hand, back) { hold(m); action = { type: 'rotate', model: m, from: hand.quat.clone().invert().multiply(m.root.quaternion), back }; }
 
@@ -1176,14 +1288,14 @@ async function runViewer() {
   }
   function startHandle(h, hand) {
     const m = state.selected, r = m.root; hold(m); r.updateMatrixWorld(true);
-    const at = h.dir.clone().multiply(m.half).applyMatrix4(m.root.matrixWorld);
+    const face = facing(m), shown = new M4().compose(r.position, face, r.scale), at = h.dir.clone().multiply(m.half).applyMatrix4(shown);
     action = { type: 'handle', handle: h, model: m, pos0: r.position.clone(), quat0: r.quaternion.clone(), scale0: r.scale.x };
     if (h.type === 'scale') {
-      action.anchor = h.dir.clone().negate().multiply(m.half).applyMatrix4(r.matrixWorld);
+      action.anchor = h.dir.clone().negate().multiply(m.half).applyMatrix4(shown);
       action.len = at.distanceTo(action.anchor); action.drag = lineDrag(hand, at, at.clone().sub(action.anchor).normalize());
-    } else if (h.type === 'move') { action.dir = h.dir.clone().applyQuaternion(r.quaternion); action.drag = lineDrag(hand, at, action.dir); }
+    } else if (h.type === 'move') { action.dir = h.dir.clone().applyQuaternion(face); action.drag = lineDrag(hand, at, action.dir); }
     else {
-      action.axis = new V3().setComponent(h.a, 1).applyQuaternion(r.quaternion);
+      action.axis = new V3().setComponent(h.a, 1).applyQuaternion(face);
       const arm = at.clone().sub(r.position); action.arm = arm.length();
       const turn = action.axis.clone().cross(arm).normalize();
       if (Math.abs(turn.dot(hand.dir)) > 0.8) { // the edge would move toward or away from you, so follow sideways motion instead
@@ -1198,8 +1310,15 @@ async function runViewer() {
   function updateAction(hand, stick, dt) {
     const a = action, g = a.model?.goal;
     if (a.type === 'grab') {
-      if (stick.y) { const d = clamp(a.dist + stick.y * dt * Math.max(0.35, a.dist * 1.4), 0.02, 60); a.pos.z -= d - a.dist; a.dist = d; }
-      if (stick.x) { const f = stepScale(a.model, Math.exp(stick.x * dt * 1.3)); a.pos.z += a.dist; a.pos.multiplyScalar(f); a.pos.z -= a.dist; }
+      if (stick.y) {
+        // Slides level with the floor, straight toward or away from the head, and stops at the head. a.pos and a.at (the grabbed point) are relative to the hand.
+        const p = a.pos.clone().applyQuaternion(hand.quat).add(hand.pos), away = p.clone().sub(head.pos).setY(0), d = away.length();
+        if (d < 0.001) away.set(0, 0, -1).applyQuaternion(head.quat).setY(0);
+        a.level ??= p.y; // a tilting hand doesn't change the height while the stick is in use
+        away.setLength(clamp(d + stick.y * dt * Math.max(0.35, d * 1.4), 0, Math.max(60, d)) - d).setY(a.level - p.y).applyQuaternion(hand.quat.clone().invert());
+        a.pos.add(away); a.at.add(away); a.dist = Math.max(0.02, -a.at.z);
+      } else a.level = null;
+      if (stick.x && !a.model.isLight) a.pos.sub(a.at).multiplyScalar(stepScale(a.model, Math.exp(stick.x * dt * 1.3))).add(a.at);
       g.pos.copy(a.pos).applyQuaternion(hand.quat).add(hand.pos); g.quat.copy(hand.quat).multiply(a.quat).normalize();
     } else if (a.type === 'rotate') {
       // The stick turns the model around its own axes, on top of the hand's rotation.
@@ -1287,7 +1406,7 @@ async function runViewer() {
     let reach = 3, touching = false, wasHover = hoverModel;
 
     if (action) {
-      if (action.type === 'grab' && grip) startRotate(action.model, p, action.dist);
+      if (action.type === 'grab' && grip && turns(action.model)) startRotate(action.model, p, action.dist);
       else if (action.type === 'rotate' && !p.down[1]) { if (p.down[0]) startGrab(action.model, p, action.back ?? action.model.root.position.distanceTo(p.pos)); else action = null; }
       else if (action.type !== 'rotate' && !p.down[0]) action = null;
     }
@@ -1303,7 +1422,7 @@ async function runViewer() {
       if ((over?.id ?? null) !== menu.hover) { menu.hover = over?.id ?? null; uiDirty = true; if (over) buzz(p, 0.12, 8); }
       if (onMenu) {
         menu.used = performance.now(); reach = mp.t; touching = true; hoverModel = null; latch = null;
-        if (p.stick.y && menu.tab === 'models' && performance.now() - (menu.scrolled ?? 0) > 180) { menu.scrolled = performance.now(); menu[mp.x < SIDE ? 'scroll' : 'animScroll'] -= Math.sign(p.stick.y); uiDirty = true; }
+        if (p.stick.y && menu.tab !== 'settings' && performance.now() - (menu.scrolled ?? 0) > 180) { menu.scrolled = performance.now(); menu[menu.tab === 'lighting' ? 'lightScroll' : mp.x < SIDE ? 'scroll' : 'animScroll'] -= Math.sign(p.stick.y); uiDirty = true; }
         if (trigger && over) {
           buzz(p);
           if (over.slider) action = { type: 'slider', id: over.id };
@@ -1312,11 +1431,12 @@ async function runViewer() {
           uiDirty = true;
         }
       } else {
-        const hh = latch ? null : pickHandle(p), hits = pickModels(p);
+        const hits = pickModels(p); let hh = latch ? null : pickHandle(p);
+        if (hh && hits[0]?.model.isLight && !hits[0].assist && hits[0].t < hh.t) hh = null; // a light in front of a handle
         if (override && !hits.some(h => h.model === override)) override = null;
         let hit = hits.find(h => h.model === (latch?.model ?? override)) ?? (latch ? null : hits[0]);
         if (aBtn) {
-          if (hits.length) { const i = hits.findIndex(h => h.model === state.selected); hit = hits[(i + 1) % hits.length]; override = hit.model; select(hit.model); buzz(p); }
+          if (hits.length) { const i = hits.findIndex(h => h.model === state.recent); hit = hits[(i + 1) % hits.length]; override = hit.model; select(hit.model); buzz(p); }
           else { select(null); override = null; }
         }
         hoverModel = latch?.model ?? hit?.model ?? null;
@@ -1326,14 +1446,14 @@ async function runViewer() {
         } else if (hoverModel) {
           reach = hit?.t ?? hoverModel.root.position.distanceTo(p.pos); touching = true;
           if (trigger) { select(hoverModel); startGrab(hoverModel, p, reach); latch = null; buzz(p); }
-          else if (grip) { select(hoverModel); startRotate(hoverModel, p); latch = null; buzz(p); }
+          else if (grip && turns(hoverModel)) { select(hoverModel); startRotate(hoverModel, p); latch = null; buzz(p); }
         }
         // The stick also works on a model you only point at. It stays on that model until the stick is released.
         if (!action && hoverModel && (p.stick.x || p.stick.y)) {
           if (!latch) { latch = { model: hoverModel, dist: reach }; hold(hoverModel); }
           const g = latch.model.goal;
           if (p.stick.y) { const d = clamp(latch.dist + p.stick.y * dt * Math.max(0.35, latch.dist * 1.4), 0.02, 60); g.pos.addScaledVector(p.dir, d - latch.dist); latch.dist = d; }
-          if (p.stick.x) { const pivot = p.pos.clone().addScaledVector(p.dir, latch.dist), f = stepScale(latch.model, Math.exp(p.stick.x * dt * 1.3)); g.pos.sub(pivot).multiplyScalar(f).add(pivot); }
+          if (p.stick.x && !latch.model.isLight) { const pivot = p.pos.clone().addScaledVector(p.dir, latch.dist), f = stepScale(latch.model, Math.exp(p.stick.x * dt * 1.3)); g.pos.sub(pivot).multiplyScalar(f).add(pivot); }
           latch.model.placedInXR = true; reach = latch.dist;
         }
         if (!p.axis) latch = null;
@@ -1349,9 +1469,10 @@ async function runViewer() {
   /* -------------------------------------------------------------- sharpen */
   // Draws the scene to a texture first, then copies it to the headset with contrast-adaptive sharpening (5 samples per pixel).
   const sharpenView = (() => {
-    const mat = new THREE.ShaderMaterial({ uniforms: { tex: { value: null } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+    const mat = new THREE.ShaderMaterial({ uniforms: { tex: { value: null }, amount: { value: 1 } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
       vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: `uniform sampler2D tex;
+        uniform float amount;
         void main() {
           ivec2 p = ivec2(gl_FragCoord.xy), hi = textureSize(tex, 0) - 1;
           vec4 c = texelFetch(tex, p, 0), n = texelFetch(tex, min(p + ivec2(0, 1), hi), 0), s = texelFetch(tex, max(p - ivec2(0, 1), ivec2(0)), 0),
@@ -1359,7 +1480,8 @@ async function runViewer() {
           vec3 lo = min(c.rgb, min(min(n.rgb, s.rgb), min(e.rgb, w.rgb))), up = max(c.rgb, max(max(n.rgb, s.rgb), max(e.rgb, w.rgb)));
           float solid = min(c.a, min(min(n.a, s.a), min(e.a, w.a))); // leaves outlines against the camera image alone
           vec3 k = sqrt(clamp(min(lo, 1.0 - up) / max(up, 1e-4), 0.0, 1.0)) * -0.19 * solid;
-          gl_FragColor = vec4(clamp((c.rgb + (n.rgb + s.rgb + e.rgb + w.rgb) * k) / (1.0 + 4.0 * k), 0.0, max(c.a, 1e-4)), c.a);
+          vec3 sharp = clamp((c.rgb + (n.rgb + s.rgb + e.rgb + w.rgb) * k) / (1.0 + 4.0 * k), 0.0, max(c.a, 1e-4));
+          gl_FragColor = vec4(clamp(mix(c.rgb, sharp, amount), 0.0, max(c.a, 1e-4)), c.a);
         }` });
     const quad = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), mat), view = new THREE.Scene(), eye = new THREE.Camera();
     quad.frustumCulled = false; view.add(quad);
@@ -1373,6 +1495,7 @@ async function runViewer() {
           rt.isXRRenderTarget = true; // same tone mapping and colors as drawing straight to the headset
           mat.uniforms.tex.value = rt.texture;
         }
+        mat.uniforms.amount.value = state.sharpen * 2;
         renderer.setRenderTarget(rt); renderer.render(scene, camera);
         renderer.xr.enabled = false; renderer.setRenderTarget(out); renderer.render(view, eye); renderer.xr.enabled = true;
       },
@@ -1380,7 +1503,8 @@ async function runViewer() {
   })();
   function draw() {
     const out = renderer.getRenderTarget();
-    if (presenting && state.sharpen && out) sharpenView.render(out); else { sharpenView.free(); renderer.render(scene, camera); }
+    // At 0 the scene is drawn straight to the headset, so sharpening costs nothing.
+    if (presenting && state.sharpen > 0 && out) sharpenView.render(out); else { sharpenView.free(); renderer.render(scene, camera); }
   }
 
   /* -------------------------------------------------------------- session */
@@ -1411,8 +1535,8 @@ async function runViewer() {
       if (!e.transform) return;
       // The room's origin moved, so move every model the opposite way to keep it in the same real place.
       const back = new M4().fromArray(e.transform.inverse.matrix), q = new Q4().setFromRotationMatrix(back);
-      for (const o of [...models.map(m => m.root), menu.mesh]) { o.position.applyMatrix4(back); o.quaternion.premultiply(q); }
-      models.forEach(hold);
+      for (const o of [...models.map(m => m.root), ...lights.map(l => l.root), menu.mesh]) { o.position.applyMatrix4(back); o.quaternion.premultiply(q); }
+      [...models, ...lights].forEach(hold);
       for (const p of pads.values()) p.offset = null;
       cancelInput();
     });
@@ -1474,6 +1598,8 @@ async function runViewer() {
       }
       updateBox(m);
     }
+    for (const l of lights) { l.root.updateMatrixWorld(true); updateBox(l); }
+    updateShadows();
     const near = gap < (camera.near === NEAR_CLOSE ? 0.4 : 0.3) ? NEAR_CLOSE : NEAR;
     if (near !== camera.near) { camera.near = near; if (!presenting) camera.updateProjectionMatrix(); }
     updateHandles();
@@ -1482,7 +1608,7 @@ async function runViewer() {
     draw();
   });
 
-  window.vrglb = { THREE, scene, camera, renderer, models, state, menu, head, handles, loadFiles, get action() { return action; }, get active() { return active; }, get hover() { return hoverModel; } }; // for the browser console
+  window.vrglb = { THREE, scene, camera, renderer, models, lights, state, menu, head, handles, loadFiles, get action() { return action; }, get active() { return active; }, get hover() { return hoverModel; } }; // for the browser console
 }
 </script>
 </body>
