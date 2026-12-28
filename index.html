@@ -312,7 +312,17 @@ async function runViewer() {
   const EDGE_SOFTNESS = 0.3; // how much sharpness the edges of the view give up for speed, 0 to 1
   const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.toneMapping = THREE.NeutralToneMapping;
+  // Linear lighting: brightness reaches the screen in proportion to the light, and only highlights above 80% are rolled off.
+  // The Neutral curve it replaces also subtracts up to 4% to cancel out surface shine. Models arrive with no shine, so that only darkened their shadows.
+  THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', `vec3 CustomToneMapping( vec3 color ) {
+    color *= toneMappingExposure;
+    float peak = max( color.r, max( color.g, color.b ) );
+    if ( peak < 0.8 ) return color;
+    float newPeak = 1.0 - 0.04 / ( peak - 0.6 );
+    return mix( color * newPeak / peak, vec3( newPeak ), 1.0 - 1.0 / ( 0.15 * ( peak - newPeak ) + 1.0 ) );
+  }`);
+  const setLinear = on => { renderer.toneMapping = on ? THREE.CustomToneMapping : THREE.NeutralToneMapping; };
+  setLinear(true);
   renderer.shadowMap.enabled = true; // costs nothing until a light casts shadows
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local-floor');
@@ -358,7 +368,7 @@ async function runViewer() {
 
   /* --------------------------------------------------------------- models */
   const models = [];
-  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: 0.5, edges: true, light: null, lastLight: null, recent: null, lights: true, bulbs: true, lightUnlit: false, shadows: 'med' }; // poly: share of triangles kept in VR, 0 = off; a model's own setting wins. sharpen: 0 = off, 0.5 = normal, 1 = double
+  const state = { selected: null, last: null, env: 1, smooth: 0.4, boxes: 'selected', handles: true, passthrough: true, poly: 0.25, sharpen: 0.5, edges: true, linear: true, light: null, lastLight: null, recent: null, lights: true, bulbs: true, lightUnlit: false, shadows: 'med' }; // poly: share of triangles kept in VR, 0 = off; a model's own setting wins. sharpen: 0 = off, 0.5 = normal, 1 = double
   const head = { pos: new V3(0, 1.6, 0), quat: new Q4(), valid: false };
   let presenting = false, uiDirty = true;
 
@@ -1034,8 +1044,10 @@ async function runViewer() {
       text(40, 644, polyBusy ? 'Reducing… the model will switch over when it is ready.' : 'Draws models over 100,000 triangles with only this share. Each model can override it.', { dim: true, size: 27 });
       slider('sharp', 40, 674, 1160, 'Extra Sharpen', state.sharpen ? percent(state.sharpen * 2) : 'Off', state.sharpen, s => { state.sharpen = s < 0.03 ? 0 : Math.abs(s - 0.5) < 0.03 ? 0.5 : s; });
       choice('edge', 776, 'Lower sharpness at edges of view (faster)', [[false, 'Off'], [true, 'On']], state.edges, v => { state.edges = v; renderer.xr.setFoveation(v ? EDGE_SOFTNESS : 0); });
-      text(40, 900, 'Send models from your PC. Open this address there:', { dim: true });
-      text(40, 950, uploadLink.replace(/^https?:\/\//, ''), { size: 34, max: 1160 });
+      choice('lin', 856, 'Linear lighting', [[false, 'Off'], [true, 'On']], state.linear, v => { state.linear = v; setLinear(v); });
+      text(40, 948, 'Light fades naturally with angle and distance. Off makes dark areas darker, with more contrast.', { dim: true, size: 27 });
+      text(40, 1012, 'Send models from your PC. Open this address there:', { dim: true });
+      text(40, 1062, uploadLink.replace(/^https?:\/\//, ''), { size: 34, max: 1160 });
       btn('exit', 40, H - 120, 260, 84, 'Exit VR', () => renderer.xr.getSession()?.end());
       return w;
     }
